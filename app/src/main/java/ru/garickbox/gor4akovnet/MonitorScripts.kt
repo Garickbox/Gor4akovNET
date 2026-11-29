@@ -58,7 +58,7 @@ object MonitorScripts {
         agh_inst=false; { [ -x /opt/sbin/AdGuardHome ] || [ -x /opt/bin/AdGuardHome ]; } && agh_inst=true
         z2k_loc=§(tr -d '\r\n"\\' < /opt/zapret2/.z2k-installed-tag 2>/dev/null || echo "-")
         [ -n "§z2k_loc" ] || z2k_loc="-"
-        agh_loc=§(opkg list-installed adguardhome-go 2>/dev/null | awk '{print §3; exit}' | tr -d '\r\n"\\')
+        agh_loc=§({ opkg list-installed adguardhome 2>/dev/null; opkg list-installed adguardhome-go 2>/dev/null; } | awk '{print §3; exit}' | tr -d '\r\n"\\')
         [ -n "§agh_loc" ] || agh_loc=§(/opt/sbin/AdGuardHome --version 2>/dev/null | awk '{for(i=1;i<=NF;i++)if(§i~/^v?[0-9]+\./){print §i;exit}}' | tr -d '\r\n"\\')
         nfq_rules=§(iptables -t mangle -S 2>/dev/null | grep -c NFQUEUE | head -n1 | tr -dc '0-9')
         [ -n "§nfq_rules" ] || nfq_rules=0
@@ -637,7 +637,7 @@ object MonitorScripts {
         "http" -> MonitorShellSupport.sh("tail -n 90 /tmp/z2k-log/z2k-http-tunnel.log 2>/dev/null || echo 'Лог пуст'")
         "warp" -> MonitorShellSupport.sh("tail -n 90 /tmp/z2k-log/z2k-warp.log /tmp/z2k-warp.log 2>/dev/null || echo 'Лог WARP пуст'")
         "circ" -> MonitorShellSupport.sh("tail -n 90 /opt/zapret2/extra_strats/cache/autocircular/debug.log 2>/dev/null || echo 'Лог autocircular пуст'")
-        "ndms" -> MonitorShellSupport.sh("LD_LIBRARY_PATH= /bin/ndmc -c 'show log' 2>/dev/null | tail -n 90 || echo 'Системный журнал пуст'")
+        "ndms" -> MonitorShellSupport.sh("LD_LIBRARY_PATH= /bin/ndmc -c 'show log 90 once' 2>/dev/null || echo 'Системный журнал пуст'")
         else -> MonitorShellSupport.sh("dmesg 2>/dev/null | tail -n 70")
     }
 

@@ -2,6 +2,7 @@ package ru.garickbox.gor4akovnet
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -13,6 +14,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -50,14 +52,20 @@ fun SetupMasterScreen(
     onFinished: (entwareOk: Boolean, adguardWasInstalled: Boolean) -> Unit,
     onCancel: () -> Unit
 ) {
+    val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
+    var curPassport by remember(passport) { mutableStateOf(passport) }
 
-    // Выбор USB-медиа
-    val usbMedia = passport.mediaList.filter { it.isUsb }
+    // Выбор накопителя: USB (кроме swap) с приоритетом ext4/opkg, либо встроенная память (STORAGE:)
+    val usbOnly = curPassport.mediaList.filter { it.isUsb && !it.fsType.equals("swap", ignoreCase = true) }
+    val internalOnly = curPassport.mediaList.filter { it.isInternalStorage && !it.fsType.equals("swap", ignoreCase = true) }
+    val candidateMedia = usbOnly.ifEmpty { internalOnly }.ifEmpty {
+        curPassport.mediaList.filter { it.isUsb || it.isInternalStorage }
+    }
     var selectedMedia by remember {
         mutableStateOf(
-            usbMedia.firstOrNull { it.isExt4 }
-                ?: usbMedia.firstOrNull()
+            candidateMedia.firstOrNull { it.usedBy.contains("opkg") || it.isExt4 }
+                ?: candidateMedia.firstOrNull()
         )
     }
     // Готово если: ext4 ЛИБО used-by: opkg (раздел УЖЕ держит Entware,
@@ -75,17 +83,18 @@ fun SetupMasterScreen(
     var log by remember { mutableStateOf(listOf<String>()) }
     var showConfirmFormat by remember { mutableStateOf(false) }
     var formatWord by remember { mutableStateOf("") }
-    var adguardInstalled by remember { mutableStateOf(prefs.adguardInstalled) }
+    val adguardAlready = curPassport.agh3000Open || prefs.adguardInstalled
+    var wantAdguard by remember { mutableStateOf(if (adguardAlready) false else prefs.optAdguard) }
 
     fun addLog(s: String) {
         val ts = java.text.SimpleDateFormat("HH:mm:ss", java.util.Locale.getDefault()).format(java.util.Date())
         log = log + "[$ts] $s"
     }
 
-    // ЗАМОРОЖЕННЫЕ ТУМБЛЕРЫ — вычисляются из passport и не меняются пользователем
-    val webdavState = passport.hasWebdavComp
-    val ssh22State = passport.ssh22Open
-    val ssh222State = passport.ssh222Open
+    // ЗАМОРОЖЕННЫЕ ТУМБЛЕРЫ — вычисляются из паспорта и не меняются пользователем
+    val webdavState = curPassport.webdavEnabled
+    val ssh22State = curPassport.ssh22Open
+    val ssh222State = curPassport.ssh222Open
 
     Column(
         modifier = Modifier
@@ -139,58 +148,70 @@ fun SetupMasterScreen(
         }
 
         // === AdGuard Home ===
-        DeckCard(borderColor = if (adguardInstalled) DeckColors.Sky.copy(0.4f) else DeckColors.Border) {
+        DeckCard(borderColor = if (adguardAlready || wantAdguard) DeckColors.Sky.copy(0.4f) else DeckColors.Border) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Icon(Icons.Outlined.Shield, null, tint = DeckColors.Sky, modifier = Modifier.size(18.dp))
                 Text("AdGuard Home", color = DeckColors.Sky, fontWeight = FontWeight.Bold, fontSize = 13.sp)
             }
-            if (adguardInstalled) {
+            if (adguardAlready) {
                 StatusTag("✓ УЖЕ УСТАНОВЛЕН", DeckColors.Emerald)
                 Text(
                     "Настройки AdGuard (фильтры, DNS, правила) НЕ трогаются. " +
-                    "Можно будет доустановить через меню «Сервис» в основной программе.",
+                    "Можно будет доустановить/обновить через меню «Сервис» в основной программе.",
                     color = DeckColors.Muted, fontSize = 11.sp
                 )
             } else {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Checkbox(
-                        checked = adguardInstalled,
-                        onCheckedChange = { adguardInstalled = it },
+                        checked = wantAdguard,
+                        onCheckedChange = { wantAdguard = it },
+                        enabled = !busy,
                         colors = CheckboxDefaults.colors(checkedColor = DeckColors.Sky)
                     )
-                    Text("Установить AdGuard Home (блокировщик рекламы)", color = DeckColors.Text, fontSize = 12.sp)
+                    Text("Установить AdGuard Home на Шаге 2 (блокировщик рекламы)", color = DeckColors.Text, fontSize = 12.sp)
                 }
                 Text(
-                    "DNS-фильтр + блокировщик. Порт :3000 → отдельный админ, DNS на :3053. " +
+                    "DNS-фильтр + блокировщик. Веб-панель на :3000/:3080, DNS на :53 (через opkg dns-override). " +
                     "Можно поставить позже через «Сервис».",
                     color = DeckColors.Muted, fontSize = 10.5.sp
                 )
             }
         }
 
-        // === ФЛЕШКА (USB) ===
+        // === НАКОПИТЕЛЬ (USB / Встроенная память) ===
         DeckCard(borderColor = if (mediaReady) DeckColors.Emerald.copy(0.4f) else DeckColors.Amber.copy(0.4f)) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Icon(Icons.Outlined.Storage, null, tint = DeckColors.Sky, modifier = Modifier.size(18.dp))
-                Text("USB-НАКОПИТЕЛЬ", color = DeckColors.Sky, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                Text(
+                    if (usbOnly.isNotEmpty()) "USB-НАКОПИТЕЛЬ" else "НАКОПИТЕЛЬ ДЛЯ ENTWARE",
+                    color = DeckColors.Sky, fontWeight = FontWeight.Bold, fontSize = 13.sp
+                )
             }
 
-            if (usbMedia.isEmpty()) {
-                StatusTag("ФЛЕШКА НЕ НАЙДЕНА", DeckColors.Rose)
+            if (candidateMedia.isEmpty()) {
+                StatusTag("НАКОПИТЕЛЬ НЕ НАЙДЕН", DeckColors.Rose)
                 Text(
-                    "Вставьте USB-флешку в роутер и нажмите «Проверить снова».",
+                    "Вставьте USB-флешку в роутер и перезапустите проверку, или проверьте встроенную память.",
                     color = DeckColors.Text, fontSize = 12.sp
                 )
             } else {
-                usbMedia.forEach { m ->
+                candidateMedia.forEach { m ->
+                    val readyItem = m.isExt4 || m.usedBy.contains("opkg")
+                    val isSel = selectedMedia?.name == m.name && selectedMedia?.uuid == m.uuid
                     Surface(
                         color = DeckColors.CardAlt,
                         shape = RoundedCornerShape(8.dp),
                         border = BorderStroke(
-                            1.dp,
-                            if (m.isExt4) DeckColors.Emerald.copy(0.5f) else DeckColors.Amber.copy(0.5f)
+                            if (isSel) 1.5.dp else 1.dp,
+                            if (readyItem) DeckColors.Emerald.copy(if (isSel) 0.8f else 0.4f)
+                            else DeckColors.Amber.copy(if (isSel) 0.8f else 0.4f)
                         ),
-                        modifier = Modifier.fillMaxWidth()
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable(enabled = !busy && candidateMedia.size > 1) {
+                                selectedMedia = m
+                                mediaReady = readyItem
+                            }
                     ) {
                         Row(
                             modifier = Modifier.fillMaxWidth().padding(10.dp),
@@ -198,13 +219,19 @@ fun SetupMasterScreen(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Column(Modifier.weight(1f)) {
-                                Text("${m.name} (${m.label})", color = DeckColors.Text, fontWeight = FontWeight.SemiBold, fontSize = 12.5.sp)
                                 Text(
-                                    "ФС: ${m.fsType.ifBlank { "?" }} • ${m.freeMb}/${m.totalMb} МБ",
+                                    "${m.name} (${m.label})${if (m.isInternalStorage) " · Встроенная" else ""}",
+                                    color = DeckColors.Text, fontWeight = FontWeight.SemiBold, fontSize = 12.5.sp
+                                )
+                                Text(
+                                    "ФС: ${m.fsType.ifBlank { "?" }} • ${m.freeMb}/${m.totalMb} МБ${if (m.usedBy.contains("opkg")) " · opkg" else ""}",
                                     color = DeckColors.Muted, fontSize = 10.5.sp
                                 )
                             }
-                            StatusTag(if (m.isExt4) "EXT4" else "НУЖНА ПОДГОТОВКА", if (m.isExt4) DeckColors.Emerald else DeckColors.Amber)
+                            StatusTag(
+                                if (readyItem) "EXT4" else "НУЖНА ПОДГОТОВКА",
+                                if (readyItem) DeckColors.Emerald else DeckColors.Amber
+                            )
                         }
                     }
                 }
@@ -320,9 +347,11 @@ fun SetupMasterScreen(
                                 }
                                 addLog("✓ Entware уже установлен — пропускаю Этапы 2-4")
                                 prefs.entwareInstalled = true
+                                prefs.adguardInstalled = adguardAlready
+                                prefs.optAdguard = if (adguardAlready) false else wantAdguard
                                 prefs.lastInstallTs = System.currentTimeMillis()
                                 busy = false
-                                onFinished(true, prefs.adguardInstalled)
+                                onFinished(true, adguardAlready)
                             } catch (e: Exception) {
                                 errMsg = e.message ?: "Ошибка: ${e.javaClass.simpleName}"
                                 addLog("✗ ИСКЛЮЧЕНИЕ: ${e.message}"); busy = false; stage = 0
@@ -355,33 +384,56 @@ fun SetupMasterScreen(
                                 }
                             )
 
-                            // ЭТАП 2: определить UUID флешки
+                            // ЭТАП 2: определить UUID флешки / storage
                             stage = 2
-                            addLog("=== Этап 2/4: Определяю diskRef (UUID флешки) ===")
-                            val diskRefRes = withContext(Dispatchers.IO) {
+                            addLog("=== Этап 2/4: Определяю диск и архив Entware (${curPassport.entwareArch}) ===")
+                            val selMedia = selectedMedia!!
+                            val fallbackRef = when {
+                                selMedia.isInternalStorage && selMedia.uuid.isBlank() -> "storage:/"
+                                selMedia.uuid.isNotBlank() -> "${selMedia.uuid}:/"
+                                else -> "${selMedia.label}:/"
+                            }
+                            val diskRef = withContext(Dispatchers.IO) {
                                 RciClient.detectOpkgDiskRef(host, user, pass)
+                            }.getOrElse { fallbackRef }
+                            addLog("✓ diskRef: $diskRef")
+                            curPassport = withContext(Dispatchers.IO) {
+                                RciClient.probePassport(host, user, pass).getOrDefault(curPassport)
                             }
-                            val diskRef = diskRefRes.getOrElse {
-                                errMsg = "Не могу определить диск: ${it.message}"
-                                addLog("✗ ОШИБКА: ${it.message}")
-                                busy = false; stage = 0; return@launch
-                            }
-                            addLog("✓ $diskRef")
+                            val targetMedia = curPassport.mediaList.firstOrNull {
+                                it.name == selMedia.name && (it.isExt4 || it.usedBy.contains("opkg"))
+                            } ?: selMedia
 
-                            // ЭТАП 3: opkg disk + initrc
+                            // ЭТАП 3: Сначала офлайн-установка через WebDAV с телефона, иначе по URL под архитектуру роутера
                             stage = 3
-                            addLog("=== Этап 3/4: opkg disk + initrc + save ===")
-                            val installRes = withContext(Dispatchers.IO) {
-                                RciClient.installEntwareViaUrl(host, user, pass, diskRef)
+                            addLog("=== Этап 3/4: Заливка ${curPassport.entwareInstaller} + opkg disk + initrc ===")
+                            val webdavRes = withContext(Dispatchers.IO) {
+                                OfflineAssets.uploadEntwareViaWebdavAndConfigure(
+                                    context = ctx,
+                                    passport = curPassport,
+                                    user = user,
+                                    pass = pass,
+                                    targetMedia = targetMedia
+                                ) { msg -> addLog("   $msg") }
                             }
-                            installRes.fold(
-                                onSuccess = { addLog("✓ $it") },
-                                onFailure = {
-                                    errMsg = "Entware не установлен: ${it.message}"
-                                    addLog("✗ ОШИБКА: ${it.message}")
-                                    busy = false; stage = 0; return@launch
+                            if (webdavRes.isSuccess) {
+                                addLog("✓ ${webdavRes.getOrNull()}")
+                            } else {
+                                addLog("[WARN] WebDAV-заливка не удалась: ${webdavRes.exceptionOrNull()?.message}")
+                                addLog("   Пробую онлайн-установку NDMS по URL (${curPassport.entwareArch})...")
+                                val urls = RciClient.buildEntwareUrls(curPassport.entwareArch, curPassport.entwareInstaller)
+                                val installRes = withContext(Dispatchers.IO) {
+                                    RciClient.installEntwareViaUrl(host, user, pass, diskRef, urls)
                                 }
-                            )
+                                installRes.fold(
+                                    onSuccess = { addLog("✓ $it") },
+                                    onFailure = {
+                                        errMsg = "Entware не установлен: ${it.message}"
+                                        addLog("✗ ОШИБКА: ${it.message}")
+                                        busy = false; stage = 0; return@launch
+                                    }
+                                )
+                            }
 
                             // ЭТАП 4: ждать :222
                             stage = 4
@@ -406,15 +458,12 @@ fun SetupMasterScreen(
                             addLog("✓ SSH :222 доступен")
                             addLog("=== УСТАНОВКА ЗАВЕРШЕНА ===")
                             prefs.entwareInstalled = true
-                            // ВАЖНО: prefs.adguardInstalled НЕ ставим здесь.
-                            // adguardInstalled в этом экране = "пользователь ВЫБРАЛ AdGuard",
-                            // а не "AdGuard уже установлен". Реальная установка AdGuard делается
-                            // позже на SetupsScreen (там есть полный скрипт через SSH :222),
-                            // и только она устанавливает prefs.adguardInstalled=true.
+                            prefs.adguardInstalled = adguardAlready
+                            prefs.optAdguard = if (adguardAlready) false else wantAdguard
                             prefs.lastInstallTs = System.currentTimeMillis()
 
                             busy = false
-                            onFinished(true, adguardInstalled)
+                            onFinished(true, adguardAlready)
                         } catch (e: Exception) {
                             errMsg = e.message ?: "Ошибка: ${e.javaClass.simpleName}"
                             addLog("✗ ИСКЛЮЧЕНИЕ: ${e.message}")
@@ -498,7 +547,12 @@ fun SetupMasterScreen(
                                         val check = withContext(Dispatchers.IO) {
                                             RciClient.probePassport(host, user, pass)
                                         }
-                                        val found = check.getOrNull()?.mediaList?.firstOrNull { it.name == mediaName }
+                                        val checkPassport = check.getOrNull()
+                                        if (checkPassport != null) curPassport = checkPassport
+                                        val list = checkPassport?.mediaList.orEmpty()
+                                        val found = list.firstOrNull { it.name == mediaName && it.isExt4 }
+                                            ?: list.firstOrNull { it.name == mediaName && !it.fsType.equals("swap", ignoreCase = true) }
+                                            ?: list.firstOrNull { it.name == mediaName }
                                         if (found?.isExt4 == true) {
                                             addLog("✓ флешка готова: ext4 (${found.freeMb}/${found.totalMb} МБ)")
                                             selectedMedia = found

@@ -862,7 +862,7 @@ $SH_MOUNT_DISCOVERY
 
             if [ -s "${'$'}CFG_SRC" ]; then
                 # Справочник NDMS 5.1 (3.188.6): защитный таймер на случай обрыва связи при применении конфига
-                LD_LIBRARY_PATH= /bin/ndmc -c "system configuration fail-safe timer 180" >/dev/null 2>&1 || true
+                LD_LIBRARY_PATH= /bin/ndmc -c "system configuration fail-safe timer reboot 180" >/dev/null 2>&1 || true
 
                 # Сохраняем список виртуальных объектов, созданных ПОСЛЕ бэкапа, чтобы удалить их через `no ...`
                 CUR_CFG="${'$'}RST/.cur_running.txt"
@@ -912,12 +912,10 @@ $SH_MOUNT_DISCOVERY
                 ok_cnt=0
                 tr -d '\r' < "${'$'}CFG_SRC" | awk '
                   function skip(cmd) {
-                    if (cmd ~ /^(user|no user|system mode|opkg disk|no opkg disk) /) return 1
-                    if (cmd ~ /^interface Bridge0 ip address /) return 1
-                    if (cmd ~ /^interface Bridge0 mac address /) return 1
-                    if (cmd ~ /^(no )?service (telnet|ssh|ftp|cifs|upnp|dlna|torrent|afp|snmp|mdns|igmp-proxy|vpn-server|oc-server)/) return 1
-                    if (cmd ~ /^ip http webdav/) return 1
-                    if (cmd ~ /^no ip http webdav/) return 1
+                    if (cmd ~ /^(user|no user|system mode|opkg disk|no opkg disk)([[:space:]]|$)/) return 1
+                    if (cmd ~ /^interface Bridge0 (ip|mac) address /) return 1
+                    if (cmd ~ /^no service (ssh|http)([[:space:]]|$)/) return 1
+                    if (cmd ~ /^ip http port /) return 1
                     return 0
                   }
                   /^[[:space:]]*${'$'}/ {next}
@@ -959,7 +957,7 @@ $SH_MOUNT_DISCOVERY
             if [ -n "${'$'}OPT_DEV" ]; then
                 OPT_UUID=${'$'}(blkid "${'$'}OPT_DEV" 2>/dev/null | sed -n 's/.*UUID="\([^"]*\)".*/\1/p' | head -n1)
                 if [ -n "${'$'}OPT_UUID" ]; then
-                    _spec="${'$'}OPT_UUID:"
+                    _spec="${'$'}OPT_UUID:/"
                     if [ -n "${'$'}_opt_bind" ] && [ "${'$'}_opt_bind" != "/" ]; then
                         _spec="${'$'}OPT_UUID:${'$'}_opt_bind"
                     fi

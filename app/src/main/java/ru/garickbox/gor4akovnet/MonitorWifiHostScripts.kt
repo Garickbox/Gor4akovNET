@@ -76,7 +76,7 @@ internal object MonitorWifiHostScripts {
               else if(l ~ /^interface WifiMaster[0-9]+\/AccessPoint[0-9]+§/) { cur=""; ap_seen[substr(l,11)]=1 }
               else if(l ~ /^interface /) cur=""
               else if(l ~ /^!/) cur=""
-              if((cur=="b0" || cur=="mws_home") && l ~ /^[[:space:]]*band-steering([[:space:]]+enable)?§/) bs=1
+              if((cur=="w0" || cur=="w1" || cur=="mws_home") && l ~ /^[[:space:]]*band-steering([[:space:]]+enable)?§/) bs=1
               if(cur=="b1" && l ~ /^[[:space:]]*traffic-shape rate /) { split(l, p, " "); gr=p[3]+0 }
               if((cur=="ap0" || cur=="mws_home") && l ~ /^[[:space:]]*ft enable§/) ft=1
               if(cur=="w1" && l ~ /^[[:space:]]*target-waketime§/) twt1=1
@@ -217,7 +217,11 @@ internal object MonitorWifiHostScripts {
         if printf '%s\n' "§rc" | grep -q '^mws wlan Home§'; then
           LD_LIBRARY_PATH= /bin/ndmc -c "mws wlan Home ${if (enable) "band-steering enable" else "no band-steering enable"}"
         else
-          LD_LIBRARY_PATH= /bin/ndmc -c "interface Bridge0 ${if (enable) "band-steering" else "no band-steering"}"
+          for wm in WifiMaster1 WifiMaster0; do
+            if printf '%s\n' "§rc" | grep -q "^interface §{wm}§"; then
+              LD_LIBRARY_PATH= /bin/ndmc -c "interface §{wm} ${if (enable) "band-steering" else "no band-steering"}" >/dev/null 2>&1 || true
+            fi
+          done
         fi
         LD_LIBRARY_PATH= /bin/ndmc -c "system configuration save" >/dev/null 2>&1
         echo "OK: Band Steering ${if (enable) "включён" else "выключен"}"

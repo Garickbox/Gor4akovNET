@@ -393,7 +393,8 @@ internal suspend fun prepareBareRouterForRestore(
             val check = RciClient.probePassport(host, prefs.rciUser, prefs.rciPass).getOrNull()
             if (check != null) {
                 curPassport = check
-                val found = check.mediaList.firstOrNull { it.name == targetMedia.name }
+                val found = check.mediaList.firstOrNull { it.name == targetMedia.name && it.isExt4 }
+                    ?: check.mediaList.firstOrNull { it.name == targetMedia.name && !it.fsType.equals("swap", ignoreCase = true) }
                 if (found?.isExt4 == true) {
                     targetMedia = found
                     ready = true
@@ -413,7 +414,9 @@ internal suspend fun prepareBareRouterForRestore(
     ).getOrElse { error("Не удалось включить SSH/WebDAV через RCI: ${it.message}") }
 
     curPassport = RciClient.probePassport(host, prefs.rciUser, prefs.rciPass).getOrDefault(curPassport)
-    targetMedia = curPassport.mediaList.firstOrNull { it.name == targetMedia.name } ?: targetMedia
+    targetMedia = curPassport.mediaList.firstOrNull { it.name == targetMedia.name && (it.isExt4 || it.usedBy.contains("opkg")) }
+        ?: curPassport.mediaList.firstOrNull { it.name == targetMedia.name && !it.fsType.equals("swap", ignoreCase = true) }
+        ?: targetMedia
 
     onStatus("Разворачиваю стартовый Entware на ${targetMedia.label.ifBlank { targetMedia.name }}...")
     val offRes = OfflineAssets.uploadEntwareViaWebdavAndConfigure(

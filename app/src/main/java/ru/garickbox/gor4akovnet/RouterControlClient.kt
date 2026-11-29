@@ -65,7 +65,7 @@ object RouterControlClient {
                 transport = transport,
                 model = model,
                 hostname = NdmsConfigParser.parseTopValue(runCfg, "system hostname ") ?: "Keenetic",
-                domainName = NdmsConfigParser.parseTopValue(runCfg, "ip domain-name ") ?: "local",
+                domainName = NdmsConfigParser.parseSystemDomainName(runCfg) ?: "local",
                 runningConfig = runCfg,
                 interfaces = NdmsConfigParser.mergeInterfaces(cfgIfaces, rciIfaces),
                 policies = NdmsConfigParser.parsePoliciesFromConfig(runCfg),

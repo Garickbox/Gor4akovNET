@@ -87,7 +87,7 @@ object MonitorDiagScripts {
             cfg=""; logf=""
             case "§id" in
               *zapret*) cfg="/opt/zapret2/config"; logf="/tmp/zapret2.log" ;;
-              *AdGuard*|*adguard*) cfg="/opt/etc/AdGuardHome.yaml"; for f in /opt/var/log/adguardhome.log /opt/var/log/AdGuardHome.log; do [ -f "§f" ] && logf="§f"; done ;;
+              *AdGuard*|*adguard*) cfg="/opt/etc/AdGuardHome/AdGuardHome.yaml"; for f in /opt/var/log/adguardhome.log /opt/var/log/AdGuardHome.log; do [ -f "§f" ] && logf="§f"; done ;;
               *warp*) cfg="/opt/zapret2/warp.conf"; logf="/tmp/z2k-warp.log" ;;
               *tg-tunnel*) logf="/tmp/tg-tunnel.log" ;;
               *http-tunnel*) logf="/tmp/z2k-http-tunnel.log" ;;
@@ -179,7 +179,7 @@ object MonitorDiagScripts {
     val CMD_SYSLOG_SUMMARY = sh(
         """
         PFX="/tmp/.gls_§§"
-        LD_LIBRARY_PATH= /bin/ndmc -c "show log" 2>/dev/null | tr -d '\r' | tail -n 250 > "§{PFX}_log"
+        LD_LIBRARY_PATH= /bin/ndmc -c "show log 250 once" 2>/dev/null | tr -d '\r' > "§{PFX}_log"
         dmesg 2>/dev/null | tail -n 80 >> "§{PFX}_log"
         awk '$AWK_ESC
           BEGIN { tot=0; wan=0; usb=0; dns=0; auth=0; errs=0 }
@@ -241,7 +241,7 @@ object MonitorDiagScripts {
         }
         items=""
         for spec in \
-          "adguard:AdGuardHome:adguardhome:S99AdGuardHome|S99adguardhome:AdGuardHome" \
+          "adguard:AdGuardHome:adguardhome|adguardhome-go:S99AdGuardHome|S99adguardhome:AdGuardHome" \
           "singbox:sing-box:sing-box:S*sing-box*:sing-box" \
           "mihomo:mihomo|xkeen:mihomo|xkeen:S*mihomo*|S*xkeen*:mihomo|xray" \
           "amneziawg:awg:amneziawg-tools:S*awg*:awg" \

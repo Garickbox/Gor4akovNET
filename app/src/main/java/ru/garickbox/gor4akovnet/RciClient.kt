@@ -199,14 +199,18 @@ class RciSession(
                 }
             }
         }
-        runCatching {
+        val parsed = runCatching {
             when {
                 raw.startsWith("[") -> {
                     val arr = JSONArray(raw)
                     for (i in 0 until arr.length()) inspectItem(i, arr.optJSONObject(i))
                 }
                 raw.startsWith("{") -> inspectItem(0, JSONObject(raw))
+                else -> errors.add("Неожиданный ответ RCI: ${raw.take(140)}")
             }
+        }
+        parsed.onFailure {
+            errors.add("Ошибка разбора ответа RCI (${it.message}): ${raw.take(140)}")
         }
         val ok = (commands.size - errors.size).coerceAtLeast(0)
         return ok to errors
@@ -401,14 +405,33 @@ object RciClient {
 
             val opkgDiskLine = runCfg.lines().firstOrNull { it.trim().startsWith("opkg disk ") }?.trim()?.removePrefix("opkg disk ") ?: ""
             val opkgInitrc = runCfg.lines().firstOrNull { it.trim().startsWith("opkg initrc ") }?.trim()?.removePrefix("opkg initrc ") ?: ""
-            val ndms5WebdavMatch = Regex("""(?ms)^ip http webdav\b[^!]*?^[ \t]+port (\d+)""").find(runCfg)
+            var inWebdavBlock = false
+            var webdavEnabled5 = false
+            var webdavPort5 = 0
+            for (rawLine in runCfg.lines()) {
+                val cleanEnd = rawLine.trimEnd()
+                val t = cleanEnd.trim()
+                val indented = cleanEnd.firstOrNull()?.let { it == ' ' || it == '\t' } == true
+                if (!indented) {
+                    inWebdavBlock = (t == "ip http webdav")
+                    continue
+                }
+                if (inWebdavBlock) {
+                    when {
+                        t == "enable" -> webdavEnabled5 = true
+                        t == "no enable" -> webdavEnabled5 = false
+                        t.startsWith("port ") -> t.removePrefix("port ").trim().toIntOrNull()?.let { webdavPort5 = it }
+                    }
+                }
+            }
             val webdavPortLine = runCfg.lines().firstOrNull { it.trim().startsWith("webdav port ") }?.trim()
-            val webdavEnabled5 = Regex("""(?ms)^ip http webdav\b[^!]*?^[ \t]+enable\b""").containsMatchIn(runCfg)
-            val webdavPort = ndms5WebdavMatch?.groupValues?.getOrNull(1)?.toIntOrNull()
-                ?: webdavPortLine?.substringAfter("webdav port ")?.toIntOrNull()
-                ?: if (webdavEnabled5) 80 else if (runCfg.contains("webdav enable")) 8080 else 0
+            val webdavEnabledLegacy = runCfg.lines().any { it.trim() == "webdav enable" }
+            val webdavEnabled = webdavEnabled5 || webdavEnabledLegacy
+            val webdavPort = if (webdavPort5 > 0) webdavPort5
+                else webdavPortLine?.substringAfter("webdav port ")?.toIntOrNull()
+                ?: if (webdavEnabled5) 80 else if (webdavEnabledLegacy) 8080 else 0
 
-            if (webdavEnabled5 || ndms5WebdavMatch != null || runCfg.contains("ip http webdav") || runCfg.contains("webdav enable")) {
+            if (webdavEnabled || runCfg.lines().any { it.trim() == "ip http webdav" }) {
                 comps.add("webdav")
             }
             if (opkgDiskLine.isNotBlank() || opkgInitrc.isNotBlank()) {
@@ -416,14 +439,16 @@ object RciClient {
             }
 
             val ssh222 = Gboxcore.probeTCP(host, 222, 1200)
+            val ssh22 = Gboxcore.probeTCP(host, 22, 1000)
             // Справочник NDMS 5.1, п. 3.10.7: "/rci/components/list" возвращает весь каталог песочницы,
-            // включая НЕустановленные компоненты. contains("opkg") как признак установки даёт ложное
-            // "OPKG установлен" после factory reset и ломает сценарий восстановления. Реальность модуля
-            // OPKG видна из running-config (opkg disk / opkg initrc, пп. 3.143/3.145) и по SSH :222.
+            // включая НЕустановленные компоненты. Реальность OPKG видна из running-config (пп. 3.143/3.145) и :222.
+            // SSH :222 (Dropbear) НЕ подменяет системный компонент "ssh" (:22 NDMS).
             if (ssh222) {
                 if (comps.none { it.contains("opkg") }) comps.add("opkg")
                 if (comps.none { it.contains("netfilter") }) comps.add("opkg-kmod-netfilter")
-                if (comps.none { it == "ssh" }) comps.add("ssh")
+            }
+            if (ssh22 || runCfg.lines().any { it.trim() == "service ssh" }) {
+                comps.add("ssh")
             }
 
             val (compatLevel, compatReason) = CompatibilityMatrix.evaluate(
@@ -434,8 +459,6 @@ object RciClient {
                 mediaProbed = mediaRes.isSuccess,
                 sshAlreadyUp = ssh222
             )
-
-            val ssh22 = Gboxcore.probeTCP(host, 22, 1000)
             val agh3000 = Gboxcore.probeTCP(host, 3000, 700) || Gboxcore.probeTCP(host, 3080, 700)
 
             val wanOnline = runCatching {
@@ -467,6 +490,7 @@ object RciClient {
                 hasOpkgComp = comps.any { it == "opkg" || it.contains("opkg") },
                 hasNetfilterComp = comps.any { it.contains("netfilter") || it.contains("xtables") },
                 hasWebdavComp = comps.any { it.contains("webdav") },
+                webdavEnabled = webdavEnabled,
                 hasSshComp = comps.any { it == "ssh" },
                 webdavPort = webdavPort,
                 opkgDisk = opkgDiskLine,
@@ -738,6 +762,12 @@ object RciClient {
             }
             cmds.add("system configuration save")
             val (ok, errs) = s.parseCliChecked(cmds, readTimeoutMs = 30000)
+            if (enableWebdav && errs.isEmpty() && ok > 0) {
+                // Справочник NDMS 5.1, п. 3.193.7: выдаём пользователю тег доступа к WebDAV (если ещё не назначен)
+                runCatching {
+                    s.parseCliChecked(listOf("user $user tag webdav", "system configuration save"), readTimeoutMs = 15000)
+                }
+            }
             if (errs.isNotEmpty()) error("Сервисы: " + errs.joinToString("; "))
             if (ok == 0) error("Роутер отклонил включение сервисов")
             buildString {
@@ -752,17 +782,32 @@ object RciClient {
         }
     }
 
-    // Универсальный toggle любой службы NDMS (Справочник 3.15x-3.17x):
-    // ssh/ftp/cifs/dlna/torrent/upnp/telnet/afp/snmp/mdns/igmp-proxy/oc-server/vpn-server.
+    // Универсальный toggle служб NDMS (Справочник 3.15x-3.17x + 3.71 ip http webdav):
+    // ssh/ftp/cifs/dlna/torrent/upnp/telnet/afp/snmp/mdns/igmp-proxy/oc-server/vpn-server + webdav.
     suspend fun toggleService(host: String, user: String, pass: String, svc: String, on: Boolean): Result<String> = withContext(Dispatchers.IO) {
         runCatching {
             val s = RciSession(host, user, pass); s.ensureAuth()
-            val cmd = if (on) "service $svc" else "no service $svc"
-            val (ok, errs) = s.parseCliChecked(listOf(cmd, "system configuration save"), 20000)
+            val cmds = if (svc.equals("webdav", ignoreCase = true)) {
+                if (on) listOf("ip http webdav", "ip http webdav enable", "ip http webdav security-level private", "system configuration save")
+                else listOf("ip http webdav no enable", "system configuration save")
+            } else {
+                val cmd = if (on) "service $svc" else "no service $svc"
+                listOf(cmd, "system configuration save")
+            }
+            val (ok, errs) = s.parseCliChecked(cmds, 20000)
             if (errs.isNotEmpty()) error("$svc: ${errs.joinToString("; ")}")
-            if (ok == 0) error("Роутер отклонил: $cmd")
-            "$cmd → OK"
+            if (ok == 0) error("Роутер отклонил: ${cmds.first()}")
+            "${cmds.first()} → OK"
         }
+    }
+
+    fun buildEntwareUrls(entwareArch: String, entwareInstaller: String): List<String> {
+        val arch = entwareArch.ifBlank { "aarch64-k3.10" }
+        val inst = entwareInstaller.ifBlank { "aarch64-installer.tar.gz" }
+        return listOf(
+            "http://85.192.60.175/entware/$arch/installer/$inst",
+            "https://bin.entware.net/$arch/installer/$inst"
+        )
     }
 
     // ЭТАП 4 установки (Справочник NDMS 5.1, п. 3.143, стр. 554):
@@ -785,6 +830,9 @@ object RciClient {
     ): Result<String> = withContext(Dispatchers.IO) {
         runCatching {
             val disk = diskRef.trim()
+                .removePrefix("diskRef=")
+                .substringBefore(" (")
+                .trim()
             if (disk.isBlank()) error("Не указан diskRef (UUID:/ или LABEL:/)")
             if (installerUrls.isEmpty()) error("Список URL installer пуст")
             val s = RciSession(host, user, pass)
@@ -827,18 +875,28 @@ object RciClient {
         }
     }
 
-    // Определение диска для opkg: берём первый смонтированный ext4/ntfs раздел USB
-    // (media с bus=usb) и возвращаем его UUID:/ (или LABEL:/, если UUID нет).
+    // Определение диска для opkg (Справочник NDMS 5.1, п. 3.143):
+    // возвращаем ЧИСТУЮ ссылку <UUID>:/, <LABEL>:/ или storage:/ без отладочного текста.
     suspend fun detectOpkgDiskRef(host: String, user: String, pass: String): Result<String> = withContext(Dispatchers.IO) {
         runCatching {
             val s = RciSession(host, user, pass)
             s.ensureAuth()
             val mediaRaw = s.request("/rci/show/media")
-            val list = parseMedia(mediaRaw).filter { it.isUsb && it.fsType.isNotBlank() && it.fsType != "swap" }
-            val target = list.firstOrNull { it.isExt4 } ?: list.firstOrNull()
-                ?: error("Не найден USB-раздел с файловой системой — вставьте флешку и отформатируйте")
-            val ref = if (target.uuid.isNotBlank()) "${target.uuid}:/" else "${target.label}:/"
-            "diskRef=$ref (${target.name}/${target.label}, ${target.fsType}, ${target.freeMb}/${target.totalMb} МБ)"
+            val all = parseMedia(mediaRaw).filter {
+                (it.isUsb || it.isInternalStorage) && !it.fsType.equals("swap", ignoreCase = true)
+            }
+            val usbList = all.filter { it.isUsb && it.fsType.isNotBlank() }
+            val internalList = all.filter { it.isInternalStorage }
+            val target = usbList.firstOrNull { it.usedBy.contains("opkg") || it.isExt4 }
+                ?: usbList.firstOrNull()
+                ?: internalList.firstOrNull { it.usedBy.contains("opkg") || it.isExt4 }
+                ?: internalList.firstOrNull()
+                ?: error("Не найден подходящий накопитель — вставьте USB-флешку или проверьте внутреннюю память")
+            when {
+                target.isInternalStorage && target.uuid.isBlank() -> "storage:/"
+                target.uuid.isNotBlank() -> "${target.uuid}:/"
+                else -> "${target.label}:/"
+            }
         }
     }
 }

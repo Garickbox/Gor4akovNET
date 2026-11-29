@@ -49,6 +49,7 @@ data class RouterPassport(
     val hasOpkgComp: Boolean = false,
     val hasNetfilterComp: Boolean = false,
     val hasWebdavComp: Boolean = false,
+    val webdavEnabled: Boolean = false,
     val hasSshComp: Boolean = false,
     val webdavPort: Int = 0,
     val opkgDisk: String = "",

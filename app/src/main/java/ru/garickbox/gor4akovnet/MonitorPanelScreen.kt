@@ -571,9 +571,9 @@ fun MonitorPanelScreen(
                 val writtenBytes = withContext(Dispatchers.IO) {
                     Gboxcore.pullFileSSH(host, prefs.sshPort, prefs.sshUser, prefs.sshPass, cmd, tempFile.absolutePath)
                 }
-                // Валидный полный бэкап /opt не может быть меньше 1 МБ (Entware ~50+ МБ
-                // сжатого). Порог 4 КБ пропускал пустой tar от упавшего busybox.
-                if (writtenBytes > 1_000_000L) {
+                // Минимальный порог 50 КБ отсекает пустой tar от упавшего busybox,
+                // но пропускает валидный архив минимального Entware (далее проверяется gzip CRC).
+                if (writtenBytes > 50_000L) {
                     val crcRes = withContext(Dispatchers.IO) { prefs.verifyGzipArchive(tempFile) }
                     if (crcRes.isFailure) {
                         tempFile.delete()

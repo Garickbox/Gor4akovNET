@@ -136,7 +136,7 @@ internal fun NdmsLanSysPage(
                 onClick = {
                     val cmds = mutableListOf<String>()
                     if (hostInput.isNotBlank()) cmds.add("system hostname ${hostInput.trim()}")
-                    if (domInput.isNotBlank()) cmds.add("ip domain-name ${domInput.trim()}")
+                    if (domInput.isNotBlank()) cmds.add("system domainname ${domInput.trim()}")
                     if (cmds.isNotEmpty()) onApplyCmds("Имя роутера", cmds)
                 },
                 enabled = !busy,
@@ -219,9 +219,12 @@ internal fun NdmsLanSysPage(
             },
             confirmButton = {
                 Button(onClick = {
-                    val cmds = mutableListOf("ip dhcp pool ${pool.name} no dns-server")
-                    if (poolDns1.isNotBlank()) cmds.add("ip dhcp pool ${pool.name} dns-server ${poolDns1.trim()}")
-                    if (poolDns2.isNotBlank()) cmds.add("ip dhcp pool ${pool.name} dns-server ${poolDns2.trim()}")
+                    val dnsArgs = listOf(poolDns1.trim(), poolDns2.trim()).filter { it.isNotBlank() }
+                    val cmds = if (dnsArgs.isEmpty()) {
+                        mutableListOf("ip dhcp pool ${pool.name} no dns-server")
+                    } else {
+                        mutableListOf("ip dhcp pool ${pool.name} dns-server ${dnsArgs.joinToString(" ")}")
+                    }
                     poolLease.toIntOrNull()?.takeIf { it >= 60 }?.let { sec ->
                         cmds.add("ip dhcp pool ${pool.name} lease $sec")
                     }

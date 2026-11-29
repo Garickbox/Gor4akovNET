@@ -52,7 +52,7 @@ internal fun StoragePage(
             onAction("CIFS", MonitorScripts.ndmcSaveCmd(if (v == 1) "service cifs" else "no service cifs"))
         }
         MiniSwitch("WebDAV-сервер", "Доступ по HTTP к файлам накопителя и заливка Entware", ndms.optBoolean("webdav"), { onToggleHelp("webdav") }) { v ->
-            val cmds = if (v == 1) arrayOf("ip http webdav", "ip http webdav enable") else arrayOf("no ip http webdav enable")
+            val cmds = if (v == 1) arrayOf("ip http webdav", "ip http webdav enable") else arrayOf("ip http webdav no enable")
             onAction("WebDAV", MonitorScripts.ndmcSaveCmd(*cmds))
         }
         MiniSwitch("ZRAM (сжатие RAM)", "Увеличивает доступную память без износа флешки", ndms.optBoolean("zram"), { onToggleHelp("zram") }) { v ->

@@ -110,15 +110,15 @@ fun SetupsScreen(
                 if (streamErr != null) {
                     appendLog("[WARN] Полный tar.gz бэкап недоступен (${streamErr?.message?.take(220)}) — пробую RCI конфиг...")
                 }
-                val crcOk = if (streamedSize > 1_000_000L) withContext(Dispatchers.IO) {
+                val crcOk = if (streamedSize > 50_000L) withContext(Dispatchers.IO) {
                     prefs.verifyGzipArchive(tmpFile).isSuccess
                 } else false
                 var backupOk = false
-                if (streamedSize > 1_000_000L && !crcOk) {
+                if (streamedSize > 50_000L && !crcOk) {
                     tmpFile.delete()
                     appendLog("[ERR] Архив обрезан (gzip CRC fail — SSH оборвался). Fallback на конфиг.")
                 }
-                if (streamedSize > 1_000_000L && crcOk) {
+                if (streamedSize > 50_000L && crcOk) {
                     val b = prefs.commitStreamedBackupFile(tmpFile, "Полный перед установкой", routerModel, format = "tar_v2", isProtected = true)
                     onBackupSaved(b)
                     appendLog("[OK] Защищённый полный бэкап v2 (.tar.gz) сохранён (${b.sizeBytes / 1024} КБ)")

@@ -454,7 +454,7 @@ internal object MonitorDnsWanScripts {
         AGH_BIN="/opt/sbin/AdGuardHome"
         [ -x /opt/bin/AdGuardHome ] && AGH_BIN="/opt/bin/AdGuardHome"
         if [ ! -x "§AGH_BIN" ]; then
-          opkg update >/dev/null 2>&1 && opkg install adguardhome-go 2>&1 || true
+          opkg update >/dev/null 2>&1 && { opkg install adguardhome 2>&1 || opkg install adguardhome-go 2>&1; } || true
           [ -x /opt/bin/AdGuardHome ] && AGH_BIN="/opt/bin/AdGuardHome"
         fi
         [ -x "§AGH_BIN" ] || { echo "ERR: Бинарник AdGuardHome не найден"; exit 1; }

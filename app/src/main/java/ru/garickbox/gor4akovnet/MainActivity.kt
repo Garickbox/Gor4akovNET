@@ -186,7 +186,9 @@ fun Gor4akovRootApp(prefs: Prefs) {
             user = curUser,
             pass = curPass,
             prefs = prefs,
-            onFinished = { _, _ ->
+            onFinished = { _, adguardWasInstalled ->
+                prefs.adguardInstalled = adguardWasInstalled
+                if (adguardWasInstalled) prefs.optAdguard = false
                 // Шаг 1/2 завершён → идём на Шаг 2/2 (SSID + обход).
                 // wizardCompleted ставим ТОЛЬКО после Шага 2/2 (или его пропуска).
                 appStage = 2

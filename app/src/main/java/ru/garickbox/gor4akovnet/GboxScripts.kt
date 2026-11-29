@@ -425,8 +425,7 @@ ${BackupRestoreScripts.SH_ARCHIVER_HELPERS}
                     # Переключение на 77.1 (AdGuard) делается ПОЗЖЕ в [5/6], только после
                     # того, как AdGuard реально запустился и слушает :53. Иначе, если
                     # AdGuard не поднялся, DHCP раздаёт 77.1 → клиент без DNS → "нет интернета".
-                    LD_LIBRARY_PATH= ndmc -c "ip dhcp pool Gor4akovNET dns-server 77.88.8.8" >/dev/null
-                    LD_LIBRARY_PATH= ndmc -c "ip dhcp pool Gor4akovNET dns-server 77.88.8.1" >/dev/null
+                    LD_LIBRARY_PATH= ndmc -c "ip dhcp pool Gor4akovNET dns-server 77.88.8.8 77.88.8.1" >/dev/null
                     LD_LIBRARY_PATH= ndmc -c "ip dhcp pool Gor4akovNET enable" >/dev/null
 
                     APS_LIST=""

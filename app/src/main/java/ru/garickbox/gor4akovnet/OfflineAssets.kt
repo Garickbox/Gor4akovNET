@@ -90,27 +90,28 @@ object OfflineAssets {
             val session = RciSession(passport.host, user, pass)
             session.ensureAuth()
 
-            if (passport.hasWebdavComp) {
-                onLog("Включаю WebDAV на роутере...")
+            onLog("Включаю WebDAV и права пользователя ($user) на роутере...")
+            runCatching {
+                val (_, wErrs) = session.parseCliChecked(listOf(
+                    "ip http webdav",
+                    "ip http webdav enable",
+                    "ip http webdav security-level private",
+                    "system configuration save"
+                ))
+                if (wErrs.isNotEmpty()) onLog("[WARN] WebDAV CLI: ${wErrs.first()}")
+                session.parseCliChecked(listOf("user $user tag webdav", "system configuration save"))
+            }
+            if (passport.ndmsMajor in 1..3) {
                 runCatching {
-                    val (_, wErrs) = session.parseCliChecked(listOf(
-                        "ip http webdav",
-                        "ip http webdav enable",
-                        "ip http webdav security-level private",
+                    session.parseCli(listOf(
+                        "webdav enable",
+                        "webdav port ${if (passport.webdavPort > 0) passport.webdavPort else 8081}",
+                        "webdav anonymous",
                         "system configuration save"
                     ))
-                    if (wErrs.isNotEmpty()) onLog("[WARN] WebDAV CLI: ${wErrs.first()}")
                 }
-                if (passport.ndmsMajor in 1..3) {
-                    runCatching {
-                        session.parseCli(listOf(
-                            "webdav enable",
-                            "webdav port ${if (passport.webdavPort > 0) passport.webdavPort else 8081}",
-                            "webdav anonymous",
-                            "system configuration save"
-                        ))
-                    }
-                }
+            }
+            if (true) {
 
                 val portsToTry = listOfNotNull(
                     passport.webdavPort.takeIf { it > 0 },
@@ -154,18 +155,22 @@ object OfflineAssets {
                 }
 
                 if (uploadedPath != null) {
-                    val diskId = if (targetMedia.isInternalStorage) "storage:" else "${targetMedia.uuid}:"
+                    val diskId = when {
+                        targetMedia.isInternalStorage && targetMedia.uuid.isBlank() -> "storage:/"
+                        targetMedia.uuid.isNotBlank() -> "${targetMedia.uuid}:/"
+                        else -> "${targetMedia.label}:/"
+                    }
                     onLog("Настраиваю opkg disk $diskId и автозапуск Entware...")
-                    val (oErrCnt, oErrs) = session.parseCliChecked(listOf(
+                    val (oOkCnt, oErrs) = session.parseCliChecked(listOf(
                         "no opkg dns-override",
                         "opkg disk $diskId",
                         "opkg initrc /opt/etc/init.d/rc.unslung",
                         "system configuration save"
                     ))
-                    if (oErrCnt > 0 && oErrs.isNotEmpty()) {
-                        error("Ошибка opkg disk $diskId: ${oErrs.joinToString("; ")}")
+                    if (oErrs.isNotEmpty() || oOkCnt == 0) {
+                        error("Ошибка opkg disk $diskId: ${oErrs.joinToString("; ").ifBlank { "отклонено NDMS" }}")
                     }
-                    return@runCatching "Entware загружен на роутер и запущен на $diskId. Подождите ~40 сек пока распакуется Dropbear SSH :222!"
+                    return@runCatching "Entware загружен на роутер (WebDAV) и запущен на $diskId. Подождите 60-90 сек до старта Dropbear SSH :222!"
                 }
             }
             error("WebDAV недоступен или не включён — переходите к инструкции ручного копирования /install/$gzName.")

@@ -73,6 +73,26 @@ internal object NdmsConfigParser {
         return null
     }
 
+    fun parseSystemDomainName(cfg: String): String? {
+        var inSys = false
+        for (raw in cfg.lines()) {
+            val cleanEnd = raw.trimEnd()
+            val t = cleanEnd.trim()
+            val indented = cleanEnd.firstOrNull()?.let { it == ' ' || it == '\t' } == true
+            if (!indented) {
+                if (t.startsWith("system domainname ")) {
+                    return t.removePrefix("system domainname ").trim().trim('"')
+                }
+                inSys = (t == "system")
+                continue
+            }
+            if (inSys && t.startsWith("domainname ")) {
+                return t.removePrefix("domainname ").trim().trim('"')
+            }
+        }
+        return parseTopValue(cfg, "ip domain-name ")
+    }
+
     fun parseInterfacesFromConfig(cfg: String): Map<String, NdmsIfaceInfo> {
         val map = linkedMapOf<String, NdmsIfaceInfo>()
         var curId = ""
@@ -315,8 +335,9 @@ internal object NdmsConfigParser {
                 }
                 t.startsWith("lease ") -> lease = t.removePrefix("lease ").trim().toIntOrNull() ?: 0
                 t.startsWith("dns-server ") -> {
-                    val ip = t.removePrefix("dns-server ").trim()
-                    if (ip.isNotBlank()) dns.add(ip)
+                    t.removePrefix("dns-server ").trim().split(Regex("\\s+")).forEach { ip ->
+                        if (ip.isNotBlank()) dns.add(ip)
+                    }
                 }
             }
         }
