@@ -3,10 +3,18 @@
 package ru.garickbox.gor4akovnet
 
 import android.util.Base64
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.VisibilityOff
@@ -14,11 +22,13 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import gboxcore.Gboxcore
@@ -375,5 +385,201 @@ internal fun MonitorConfirmRebootDialog(onDismiss: () -> Unit, onConfirm: () -> 
         text = { Text("Интернет и Wi-Fi пропадут примерно на 1–2 минуты.") },
         confirmButton = { TextButton(onClick = onConfirm) { Text("Перезагрузить", color = Color(0xFFFCA5A5)) } },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Отмена") } }
+    )
+}
+
+@Composable
+internal fun MonitorSubTabStrip(
+    activeGroup: MonitorGroup,
+    activePage: MonitorPage,
+    deadApWarn: Boolean,
+    onSelectPage: (MonitorPage) -> Unit
+) {
+    val subPages = remember(activeGroup) { MonitorPage.entries.filter { it.group == activeGroup } }
+    if (subPages.size <= 1) return
+    Column(Modifier.fillMaxWidth()) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(Color(0xFF0C1322))
+                .horizontalScroll(rememberScrollState())
+                .padding(horizontal = 8.dp, vertical = 6.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            subPages.forEach { item ->
+                val sel = activePage == item
+                val warnDot = item == MonitorPage.WIFI && deadApWarn
+                Surface(
+                    color = if (sel) Color(0xFF1E3A8A) else Color(0xFF111827),
+                    shape = RoundedCornerShape(8.dp),
+                    border = BorderStroke(1.dp, if (sel) Color(0xFF3B82F6) else Color(0xFF1E293B)),
+                    modifier = Modifier.clickable { onSelectPage(item) }
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                    ) {
+                        Icon(
+                            item.icon,
+                            null,
+                            tint = if (sel) Color(0xFF93C5FD) else Color(0xFF94A3B8),
+                            modifier = Modifier.size(14.dp)
+                        )
+                        Text(
+                            item.label,
+                            color = if (sel) Color.White else Color(0xFFCBD5E1),
+                            fontSize = 11.sp,
+                            fontWeight = if (sel) FontWeight.SemiBold else FontWeight.Medium,
+                            maxLines = 1
+                        )
+                        if (warnDot) {
+                            Box(Modifier.size(6.dp).clip(CircleShape).background(Color(0xFFF59E0B)))
+                        }
+                    }
+                }
+            }
+        }
+        Box(Modifier.fillMaxWidth().height(1.dp).background(Color(0xFF1E293B)))
+    }
+}
+
+@Composable
+internal fun MonitorBottomNavBar(
+    activeGroup: MonitorGroup,
+    deadApWarn: Boolean,
+    onSelectGroup: (MonitorGroup) -> Unit
+) {
+    Column(Modifier.fillMaxWidth()) {
+        Box(Modifier.fillMaxWidth().height(1.dp).background(Color(0xFF1E293B)))
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(Color(0xFF0F172A))
+                .navigationBarsPadding()
+                .padding(horizontal = 4.dp, vertical = 5.dp),
+            horizontalArrangement = Arrangement.SpaceEvenly,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            MonitorGroup.entries.forEach { grp ->
+                val sel = activeGroup == grp
+                val warnDot = grp == MonitorGroup.NET && deadApWarn
+                Surface(
+                    color = if (sel) Color(0xFF172554) else Color.Transparent,
+                    shape = RoundedCornerShape(9.dp),
+                    modifier = Modifier
+                        .weight(1f)
+                        .clickable { onSelectGroup(grp) }
+                ) {
+                    Column(
+                        modifier = Modifier.padding(vertical = 5.dp, horizontal = 2.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
+                        Box {
+                            Icon(
+                                grp.icon,
+                                null,
+                                tint = if (sel) Color(0xFF60A5FA) else Color(0xFF94A3B8),
+                                modifier = Modifier.size(18.dp)
+                            )
+                            if (warnDot) {
+                                Box(
+                                    Modifier
+                                        .size(6.dp)
+                                        .clip(CircleShape)
+                                        .background(Color(0xFFF59E0B))
+                                        .align(Alignment.TopEnd)
+                                )
+                            }
+                        }
+                        Text(
+                            grp.shortTitle,
+                            color = if (sel) Color.White else Color(0xFF94A3B8),
+                            fontSize = 10.sp,
+                            fontWeight = if (sel) FontWeight.Bold else FontWeight.Normal,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+internal fun MonitorQuickJumpDialog(
+    onDismiss: () -> Unit,
+    onSelect: (MonitorPage) -> Unit
+) {
+    var query by remember { mutableStateOf("") }
+    val filtered = remember(query) {
+        val q = query.trim().lowercase()
+        if (q.isEmpty()) MonitorPage.entries.toList()
+        else MonitorPage.entries.filter {
+            it.label.lowercase().contains(q) ||
+                it.group.title.lowercase().contains(q) ||
+                it.keywords.lowercase().contains(q)
+        }
+    }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Быстрый переход", fontSize = 15.sp, fontWeight = FontWeight.Bold) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(
+                    value = query,
+                    onValueChange = { query = it },
+                    placeholder = { Text("Поиск: dns, webdav, wifi, warp, логи...", fontSize = 11.sp) },
+                    leadingIcon = { Icon(Icons.Rounded.Search, null, modifier = Modifier.size(18.dp)) },
+                    trailingIcon = {
+                        if (query.isNotEmpty()) {
+                            IconButton(onClick = { query = "" }, modifier = Modifier.size(20.dp)) {
+                                Icon(Icons.Rounded.Close, null, modifier = Modifier.size(15.dp))
+                            }
+                        }
+                    },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 320.dp)
+                        .verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    if (filtered.isEmpty()) {
+                        Text("Ничего не найдено", color = Color(0xFF94A3B8), fontSize = 12.sp)
+                    } else {
+                        filtered.forEach { item ->
+                            Surface(
+                                color = Color(0xFF111827),
+                                shape = RoundedCornerShape(8.dp),
+                                border = BorderStroke(1.dp, Color(0xFF1E293B)),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable { onSelect(item) }
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Icon(item.icon, null, tint = Color(0xFF60A5FA), modifier = Modifier.size(16.dp))
+                                    Column(Modifier.weight(1f)) {
+                                        Text(item.label, color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                                        Text(item.group.shortTitle, color = Color(0xFF94A3B8), fontSize = 10.sp)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = { TextButton(onClick = onDismiss) { Text("Закрыть") } }
     )
 }

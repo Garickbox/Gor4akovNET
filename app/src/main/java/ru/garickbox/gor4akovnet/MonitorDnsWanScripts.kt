@@ -75,7 +75,7 @@ internal object MonitorDnsWanScripts {
           END { printf "["; for(i=nr;i>=1;i--) printf "%s%s", (i<nr?",":""), rows[i]; printf "]" }
         ')
         [ -n "§qlog" ] || qlog='[]'
-        errs=§(grep '\[error\]' /opt/var/log/AdGuardHome.log 2>/dev/null | tail -n 5 | tr -d '\r' | awk '${MonitorShellSupport.AWK_ESC} BEGIN{printf "["} {printf "%s\"%s\"", (n++?",":""), esc(substr(§0,1,220))} END{printf "]"}')
+        errs=§(grep '\[error\]' /opt/var/log/adguardhome.log /opt/var/log/AdGuardHome.log 2>/dev/null | tail -n 5 | tr -d '\r' | awk '${MonitorShellSupport.AWK_ESC} BEGIN{printf "["} {printf "%s\"%s\"", (n++?",":""), esc(substr(§0,1,220))} END{printf "]"}')
         [ -n "§errs" ] || errs='[]'
         rc=§(LD_LIBRARY_PATH= /bin/ndmc -c "show running-config" 2>/dev/null | tr -d '\r')
         ndms_json=§(printf '%s\n' "§rc" | awk '

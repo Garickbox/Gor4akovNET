@@ -46,7 +46,8 @@ internal fun OverviewPage(
     onBenchAfter: () -> Unit,
     onApplyOptimize: (Boolean, Boolean, Boolean, Boolean, Boolean) -> Unit,
     onReboot: () -> Unit,
-    onSvcToggle: (String, Boolean) -> Unit = { _, _ -> }
+    onSvcToggle: (String, Boolean) -> Unit = { _, _ -> },
+    onJumpPage: (String) -> Unit = {}
 ) {
     val sys = data?.optJSONObject("sys")
     val mem = sys?.optJSONObject("mem")
@@ -120,6 +121,8 @@ internal fun OverviewPage(
             }
         }
     }
+
+    OverviewQuickNavBar(onJumpPage = onJumpPage)
 
     MiniCard("${sys?.optString("model", "Keenetic / Netcraze")} • NDMS ${sys?.optString("ndms", "—")}", { onTopicHelp("overview") }) {
         val ramT = mem?.optInt("total", 0) ?: 0
@@ -422,5 +425,42 @@ internal fun ServicesPage(
             OutlinedButton(onClick = { if (opkgQuery.isNotBlank()) onOpkg("Удал. $opkgQuery", MonitorScripts.opkgRemoveCmd(opkgQuery), false) }, enabled = !busy, modifier = Modifier.height(34.dp), contentPadding = PaddingValues(horizontal = 7.dp), colors = ButtonDefaults.outlinedButtonColors(contentColor = Color(0xFFFCA5A5))) { Text("Удал.", fontSize = 9.5.sp) }
         }
         if (opkgOut.isNotBlank()) MonoBox(opkgOut)
+    }
+}
+
+@Composable
+internal fun OverviewQuickNavBar(onJumpPage: (String) -> Unit) {
+    val shortcuts = listOf(
+        "DEVICES" to "Клиенты",
+        "WIFI" to "Wi-Fi",
+        "DNS" to "AdGuard DNS",
+        "Z2K_MODES" to "Zapret2",
+        "WARP" to "WARP",
+        "NDMS_IFACES" to "NDMS",
+        "LOGS_SSH" to "Логи / SSH",
+        "BACKUPS" to "Бэкапы"
+    )
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .horizontalScroll(rememberScrollState()),
+        horizontalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        shortcuts.forEach { (target, title) ->
+            Surface(
+                color = Color(0xFF111827),
+                shape = RoundedCornerShape(8.dp),
+                border = BorderStroke(1.dp, Color(0xFF1E293B)),
+                modifier = Modifier.clickable { onJumpPage(target) }
+            ) {
+                Text(
+                    title,
+                    color = Color(0xFF93C5FD),
+                    fontSize = 10.5.sp,
+                    fontWeight = FontWeight.Medium,
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                )
+            }
+        }
     }
 }

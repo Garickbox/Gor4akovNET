@@ -116,7 +116,7 @@ internal fun WifiPage(
     }
 
     MiniCard("Функции Wi-Fi и Гостевая сеть") {
-        MiniSwitch("Band Steering (Bridge0 / MWS)", "Переводит гаджеты между 2.4G и 5G", wifi.optBoolean("band_steer"), { onToggleHelp("band_steer") }) { v ->
+        MiniSwitch("Band Steering (WifiMaster / MWS)", "Переводит гаджеты между 2.4G и 5G", wifi.optBoolean("band_steer"), { onToggleHelp("band_steer") }) { v ->
             onAction("Band Steering", MonitorScripts.setBandSteeringCmd(v == 1))
         }
         MiniSwitch("Быстрый роуминг 802.11r (FT)", "Мгновенный переход 2.4G <-> 5G", wifi.optBoolean("ft"), { onToggleHelp("ft") }) { v ->

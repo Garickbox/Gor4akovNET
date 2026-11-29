@@ -52,40 +52,44 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 
-private enum class MonitorGroup(val title: String) {
-    SYSTEM("СИСТЕМА"),
-    NDMS("НАСТРОЙКИ NDMS"),
-    NET("СЕТЬ & DNS"),
-    BYPASS("ОБХОД & WARP"),
-    WIFI("WI-FI & КЛИЕНТЫ"),
-    TOOLS("ИНСТРУМЕНТЫ")
+internal enum class MonitorGroup(
+    val title: String,
+    val shortTitle: String,
+    val icon: ImageVector
+) {
+    DASHBOARD("ПУЛЬТ", "Пульт", Icons.Rounded.Speed),
+    NET("СЕТЬ И WI-FI", "Сеть", Icons.Rounded.Router),
+    BYPASS("ОБХОД И СЛУЖБЫ", "Обход", Icons.Rounded.Shield),
+    TOOLS("УТИЛИТЫ И ЛОГИ", "Утилиты", Icons.Rounded.Terminal),
+    BACKUPS("БЭКАПЫ И ОТКАТ", "Бэкап", Icons.Rounded.Save)
 }
 
-private enum class MonitorPage(
+internal enum class MonitorPage(
     val group: MonitorGroup,
     val label: String,
     val icon: ImageVector,
-    val helpKey: String
+    val helpKey: String,
+    val keywords: String
 ) {
-    OVERVIEW(MonitorGroup.SYSTEM, "Обзор", Icons.Rounded.Speed, "overview"),
-    SERVICES(MonitorGroup.SYSTEM, "Службы & opkg", Icons.Rounded.Memory, "services"),
-    STORAGE(MonitorGroup.SYSTEM, "USB & Накопители", Icons.Rounded.Storage, "storage"),
-    APP_CENTER(MonitorGroup.SYSTEM, "Центр пакетов", Icons.Rounded.Apps, "app_center"),
-    NDMS_IFACES(MonitorGroup.NDMS, "Интерфейсы & VPN", Icons.Rounded.Router, "ndms_ifaces"),
-    NDMS_POLICIES(MonitorGroup.NDMS, "Политики & Сеть", Icons.Rounded.AccountTree, "ndms_policies"),
-    NDMS_LAN_SYS(MonitorGroup.NDMS, "LAN, DHCP & Vault", Icons.Rounded.Tune, "ndms_lan_sys"),
-    WAN(MonitorGroup.NET, "WAN & Интернет", Icons.Rounded.Public, "wan"),
-    DNS(MonitorGroup.NET, "AdGuard DNS", Icons.Rounded.Dns, "dns"),
-    NAT_PPE(MonitorGroup.NET, "PPE & Порты", Icons.Rounded.Security, "nat_ppe"),
-    Z2K_MODES(MonitorGroup.BYPASS, "Zapret2 (z2k)", Icons.Rounded.Shield, "z2k"),
-    WARP(MonitorGroup.BYPASS, "WARP & Игры", Icons.Rounded.Public, "warp"),
-    Z2K_LISTS(MonitorGroup.BYPASS, "Подбор & Списки", Icons.Rounded.List, "z2k"),
-    WIFI(MonitorGroup.WIFI, "Wi-Fi & Слоты AP", Icons.Rounded.Wifi, "wifi"),
-    DEVICES(MonitorGroup.WIFI, "Клиенты", Icons.Rounded.Devices, "devices"),
-    BACKUPS(MonitorGroup.TOOLS, "Бэкапы v2", Icons.Rounded.Save, "backups"),
-    FILES(MonitorGroup.TOOLS, "X-plore Файлы", Icons.Rounded.Folder, "files"),
-    TORCH(MonitorGroup.TOOLS, "Torch & Трафик", Icons.Rounded.NetworkCheck, "torch"),
-    LOGS_SSH(MonitorGroup.TOOLS, "Логи, Сводка & SSH", Icons.Rounded.Terminal, "logs")
+    OVERVIEW(MonitorGroup.DASHBOARD, "Обзор", Icons.Rounded.Speed, "overview", "обзор светофор cpu ram оптимизация 24 сайта"),
+    STORAGE(MonitorGroup.DASHBOARD, "USB & Хранилище", Icons.Rounded.Storage, "storage", "usb флешка webdav cifs zram ext4 storage doctor"),
+    DEVICES(MonitorGroup.NET, "Клиенты", Icons.Rounded.Devices, "devices", "клиенты устройства mac ip шейпер блокировка расписание"),
+    WIFI(MonitorGroup.NET, "Wi-Fi", Icons.Rounded.Wifi, "wifi", "wifi вайфай каналы ширина band steering ft twt гостевая"),
+    WAN(MonitorGroup.NET, "WAN", Icons.Rounded.Public, "wan", "wan интернет скорость пинг провайдер"),
+    NDMS_IFACES(MonitorGroup.NET, "Интерфейсы", Icons.Rounded.Router, "ndms_ifaces", "интерфейсы vpn wireguard pppoe mtu ndms"),
+    NDMS_POLICIES(MonitorGroup.NET, "Политики", Icons.Rounded.AccountTree, "ndms_policies", "политики маршруты route doctor ip rule"),
+    NDMS_LAN_SYS(MonitorGroup.NET, "LAN & Vault", Icons.Rounded.Tune, "ndms_lan_sys", "lan dhcp dns-server hostname domainname vault формат"),
+    NAT_PPE(MonitorGroup.NET, "PPE & Порты", Icons.Rounded.Security, "nat_ppe", "ppe hardware software upnp проброс портов conntrack"),
+    Z2K_MODES(MonitorGroup.BYPASS, "Zapret2", Icons.Rounded.Shield, "z2k", "zapret2 z2k nfqws2 стратегии режимы обход"),
+    Z2K_LISTS(MonitorGroup.BYPASS, "Списки", Icons.Rounded.List, "z2k", "списки домены белый список подбор стратегии youtube"),
+    WARP(MonitorGroup.BYPASS, "WARP", Icons.Rounded.Public, "warp", "warp cloudflare игры trace туннель"),
+    DNS(MonitorGroup.BYPASS, "AdGuard DNS", Icons.Rounded.Dns, "dns", "adguard dns-override фильтры doh dot реклама"),
+    SERVICES(MonitorGroup.BYPASS, "Службы", Icons.Rounded.Memory, "services", "службы init.d dropbear cron opkg процессы"),
+    APP_CENTER(MonitorGroup.BYPASS, "Пакеты", Icons.Rounded.Apps, "app_center", "центр пакетов sing-box mihomo xkeen adguard"),
+    TORCH(MonitorGroup.TOOLS, "Torch", Icons.Rounded.NetworkCheck, "torch", "torch трафик tcpdump ping nslookup"),
+    LOGS_SSH(MonitorGroup.TOOLS, "Логи и SSH", Icons.Rounded.Terminal, "logs", "логи syslog dmesg консоль ssh ndmc"),
+    FILES(MonitorGroup.TOOLS, "Файлы", Icons.Rounded.Folder, "files", "файлы x-plore редактор конфиг opt"),
+    BACKUPS(MonitorGroup.BACKUPS, "Бэкапы v2", Icons.Rounded.Save, "backups", "бэкап откат восстановление tar.gz флешка")
 }
 
 private suspend fun runSshCmd(prefs: Prefs, cmd: String, readOnly: Boolean = false): String {
@@ -121,8 +125,8 @@ fun MonitorPanelScreen(
     val clipboard = LocalClipboardManager.current
 
     var page by remember { mutableStateOf(MonitorPage.OVERVIEW) }
-    var sidebarOpen by remember { mutableStateOf(true) }
-    var autoCollapse by remember { mutableStateOf(true) }
+    val lastPageByGroup = remember { mutableStateMapOf<MonitorGroup, MonitorPage>() }
+    var showQuickJump by remember { mutableStateOf(false) }
     var loading by remember { mutableStateOf(false) }
     var loadGen by remember { mutableIntStateOf(0) }
     var activeLoadJob by remember { mutableStateOf<Job?>(null) }
@@ -738,6 +742,7 @@ fun MonitorPanelScreen(
         }
     }
 
+    LaunchedEffect(page) { lastPageByGroup[page.group] = page }
     LaunchedEffect(Unit) { loadPage(MonitorPage.OVERVIEW, false) }
     LaunchedEffect(statusMsg) { if (statusMsg.isNotBlank()) { delay(4500); statusMsg = "" } }
 
@@ -757,31 +762,35 @@ fun MonitorPanelScreen(
             modifier = Modifier
                 .fillMaxWidth()
                 .background(Color(0xFF0F172A))
-                .padding(horizontal = 6.dp, vertical = 5.dp),
+                .padding(horizontal = 10.dp, vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp), modifier = Modifier.weight(1f)) {
-                Surface(
-                    color = if (sidebarOpen) Color(0xFF1E3A8A) else Color(0xFF1E293B),
-                    shape = RoundedCornerShape(7.dp),
-                    border = BorderStroke(1.dp, Color(0xFF3B82F6)),
-                    modifier = Modifier.clickable { sidebarOpen = !sidebarOpen }
-                ) {
-                    Row(Modifier.padding(horizontal = 8.dp, vertical = 5.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Icon(if (sidebarOpen) Icons.Rounded.ChevronLeft else Icons.Rounded.Menu, null, tint = Color(0xFF93C5FD), modifier = Modifier.size(16.dp))
-                        Text(if (sidebarOpen) "Скрыть" else "Меню", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
-                    }
-                }
-                Column(Modifier.padding(start = 2.dp)) {
-                    Text("${page.group.title} › ${page.label}", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Box(Modifier.size(6.dp).clip(CircleShape).background(if (activeErr.isBlank()) Color(0xFF22C55E) else Color(0xFFF59E0B)))
-                        Text("SSH ${prefs.routerHost.ifBlank { "192.168.1.1" }}:${prefs.sshPort}", color = Color(0xFF94A3B8), fontSize = 9.sp)
-                    }
+            Column(Modifier.weight(1f)) {
+                Text(
+                    "${page.group.shortTitle} › ${page.label}",
+                    color = Color.White,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                    Box(Modifier.size(6.dp).clip(CircleShape).background(if (activeErr.isBlank()) Color(0xFF22C55E) else Color(0xFFF59E0B)))
+                    val modelLbl = overview?.optJSONObject("sys")?.optString("model").orEmpty().ifBlank { passport?.model.orEmpty() }
+                    Text(
+                        "${if (modelLbl.isNotBlank()) "$modelLbl • " else ""}SSH ${prefs.routerHost.ifBlank { "192.168.1.1" }}:${prefs.sshPort}",
+                        color = Color(0xFF94A3B8),
+                        fontSize = 9.5.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
                 }
             }
             Row(verticalAlignment = Alignment.CenterVertically) {
+                IconButton(onClick = { showQuickJump = true }, modifier = Modifier.size(32.dp)) {
+                    Icon(Icons.Rounded.Search, "Поиск", tint = Color(0xFF93C5FD), modifier = Modifier.size(18.dp))
+                }
                 IconButton(onClick = { showTopic(page.helpKey) }, modifier = Modifier.size(32.dp)) {
                     Box(Modifier.size(20.dp).clip(CircleShape).background(Color(0xFF1D4ED8)), contentAlignment = Alignment.Center) {
                         Text("?", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
@@ -798,6 +807,7 @@ fun MonitorPanelScreen(
                 }
             }
         }
+        Box(Modifier.fillMaxWidth().height(1.dp).background(Color(0xFF1E293B)))
 
         if (loading) LinearProgressIndicator(modifier = Modifier.fillMaxWidth().height(2.dp), color = Color(0xFF3B82F6))
         if (statusMsg.isNotBlank()) {
@@ -831,76 +841,24 @@ fun MonitorPanelScreen(
             }
         }
 
-        Row(modifier = Modifier.weight(1f).fillMaxWidth()) {
-            AnimatedVisibility(
-                visible = sidebarOpen,
-                enter = expandHorizontally(expandFrom = Alignment.Start) + fadeIn(),
-                exit = shrinkHorizontally(shrinkTowards = Alignment.Start) + fadeOut()
-            ) {
-                Row(Modifier.fillMaxHeight()) {
-                    Column(
-                        modifier = Modifier
-                            .width(146.dp)
-                            .fillMaxHeight()
-                            .background(Color(0xFF0C1322))
-                            .verticalScroll(rememberScrollState())
-                            .padding(6.dp),
-                        verticalArrangement = Arrangement.spacedBy(4.dp)
-                    ) {
-                        Row(
-                            Modifier.fillMaxWidth().padding(horizontal = 3.dp, vertical = 2.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Text("Разделы", color = Color(0xFF93C5FD), fontSize = 9.sp, fontWeight = FontWeight.Bold)
-                            Surface(
-                                color = if (!autoCollapse) Color(0xFF1E3A8A) else Color(0xFF1E293B),
-                                shape = RoundedCornerShape(4.dp),
-                                modifier = Modifier.clickable { autoCollapse = !autoCollapse }
-                            ) {
-                                Text(if (!autoCollapse) "Закреп." else "Автоскр.", color = Color.White, fontSize = 8.sp, modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp))
-                            }
-                        }
-                        MonitorGroup.entries.forEach { grp ->
-                            Text(grp.title, color = Color(0xFF64748B), fontSize = 9.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(start = 4.dp, top = 4.dp, bottom = 1.dp))
-                            MonitorPage.entries.filter { it.group == grp }.forEach { item ->
-                                val sel = page == item
-                                val warnDot = item == MonitorPage.WIFI && deadApWarn
-                                Surface(
-                                    color = if (sel) Color(0xFF172554) else Color(0xFF111827),
-                                    shape = RoundedCornerShape(7.dp),
-                                    border = BorderStroke(1.dp, if (sel) Color(0xFF3B82F6) else Color(0xFF1E293B)),
-                                    modifier = Modifier.fillMaxWidth().clickable {
-                                        page = item
-                                        if (autoCollapse) sidebarOpen = false
-                                        loadPage(item, false)
-                                    }
-                                ) {
-                                    Row(
-                                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 6.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                    ) {
-                                        Icon(item.icon, null, tint = if (sel) Color(0xFF60A5FA) else Color(0xFF94A3B8), modifier = Modifier.size(14.dp))
-                                        Text(item.label, color = if (sel) Color.White else Color(0xFFCBD5E1), fontSize = 10.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
-                                        if (warnDot) Box(Modifier.size(6.dp).clip(CircleShape).background(Color(0xFFF59E0B)))
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    Box(Modifier.width(1.dp).fillMaxHeight().background(Color(0xFF1E293B)))
-                }
+        MonitorSubTabStrip(
+            activeGroup = page.group,
+            activePage = page,
+            deadApWarn = deadApWarn,
+            onSelectPage = { target ->
+                page = target
+                loadPage(target, false)
             }
+        )
 
-            Column(
-                modifier = Modifier
-                    .weight(1f)
-                    .fillMaxHeight()
-                    .verticalScroll(rememberScrollState())
-                    .padding(8.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
+        Column(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 10.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
                 when (page) {
                     MonitorPage.OVERVIEW -> OverviewPage(
                         prefs = prefs,
@@ -940,6 +898,12 @@ fun MonitorPanelScreen(
                                 loading = false
                                 delay(500)
                                 loadPage(MonitorPage.OVERVIEW, force = true)
+                            }
+                        },
+                        onJumpPage = { name ->
+                            MonitorPage.entries.firstOrNull { it.name == name }?.let { target ->
+                                page = target
+                                loadPage(target, false)
                             }
                         }
                     )
@@ -1224,7 +1188,17 @@ fun MonitorPanelScreen(
                     )
                 }
             }
-        }
+
+        MonitorBottomNavBar(
+            activeGroup = page.group,
+            deadApWarn = deadApWarn,
+            onSelectGroup = { grp ->
+                val target = lastPageByGroup[grp]
+                    ?: MonitorPage.entries.first { it.group == grp }
+                page = target
+                loadPage(target, false)
+            }
+        )
     }
 
     helpTopic?.let { tp ->
@@ -1395,6 +1369,17 @@ fun MonitorPanelScreen(
             onStatus = { statusMsg = it },
             onError = { actionErrMsg = it },
             onSaved = { showCreds = false; loadPage(page, true) }
+        )
+    }
+
+    if (showQuickJump) {
+        MonitorQuickJumpDialog(
+            onDismiss = { showQuickJump = false },
+            onSelect = { target ->
+                showQuickJump = false
+                page = target
+                loadPage(target, false)
+            }
         )
     }
 

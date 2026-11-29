@@ -409,7 +409,7 @@ internal suspend fun prepareBareRouterForRestore(
     RciClient.enableServicesViaRci(
         host, prefs.rciUser, prefs.rciPass,
         enableSsh = true,
-        enableWebdav = curPassport.hasWebdavComp,
+        enableWebdav = true,
         enableFtp = false
     ).getOrElse { error("Не удалось включить SSH/WebDAV через RCI: ${it.message}") }
 
