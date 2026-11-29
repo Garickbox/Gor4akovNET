@@ -193,6 +193,7 @@ fun Gor4akovRootApp(prefs: Prefs) {
             user = curUser,
             pass = curPass,
             prefs = prefs,
+            onBackupSaved = { b -> backups = listOf(b) + backups },
             onFinished = { _, adguardWasInstalled ->
                 prefs.adguardInstalled = adguardWasInstalled
                 if (adguardWasInstalled) prefs.optAdguard = false
@@ -216,6 +217,7 @@ fun Gor4akovRootApp(prefs: Prefs) {
             sshPort = prefs.sshPort,
             sshUser = prefs.sshUser,
             sshPass = prefs.sshPass,
+            entwareArch = passport?.entwareArch ?: "aarch64-k3.10",
             prefs = prefs,
             onFinished = {
                 prefs.wizardCompleted = true

@@ -46,6 +46,7 @@ fun SetupBypassScreen(
     sshPort: Int,
     sshUser: String,
     sshPass: String,
+    entwareArch: String = "aarch64-k3.10",
     prefs: Prefs,
     onFinished: () -> Unit,
     onSkip: () -> Unit
@@ -297,7 +298,35 @@ fun SetupBypassScreen(
                     }
                     addLog("✓ SSH :$sshPort доступен")
 
-                    // 2) Собираем скрипт
+                    // 2) Загружаем офлайн-пакеты из APK (zapret2, ipk, AdGuard при необходимости)
+                    addLog("--- Передача офлайн-пакетов ($entwareArch) на роутер ---")
+                    val pushRes = OfflineAssets.pushOfflineBypassBundleOverSSH(
+                        context = ctx,
+                        host = host,
+                        sshPort = sshPort,
+                        sshUser = sshUser,
+                        sshPass = curSshPass,
+                        entwareArch = entwareArch,
+                        includeAdguard = installAdguard && !adguardAlready
+                    ) { msg -> addLog("   $msg") }
+                    if (pushRes.isFailure) {
+                        val msg = pushRes.exceptionOrNull()?.message.orEmpty()
+                        val isAuthErr = msg.contains("auth", ignoreCase = true) ||
+                            msg.contains("password", ignoreCase = true) ||
+                            msg.contains("publickey", ignoreCase = true) ||
+                            msg.contains("authenticate", ignoreCase = true)
+                        if (isAuthErr) {
+                            needSshPassInput = true
+                            errMsg = "Неверный пароль SSH :222 (обычно «keenetic»). Введите актуальный пароль выше и нажмите кнопку ещё раз."
+                        } else {
+                            errMsg = "Ошибка передачи файлов на роутер: $msg"
+                        }
+                        addLog("✗ Передача файлов: $msg")
+                        busy = false
+                        return@launch
+                    }
+
+                    // 3) Собираем скрипт
                     val script = GboxScripts.buildOfflineAndBypassInstallScript(
                         ssid = ssid,
                         wifiPass = wifiPass,
@@ -307,8 +336,8 @@ fun SetupBypassScreen(
                     )
                     addLog("--- Скрипт собран (${script.length} символов), запуск... ---")
 
-                    // 3) Запускаем
-                    addLog("--- Выполнение (может занять 5-10 минут) ---")
+                    // 4) Запускаем
+                    addLog("--- Выполнение (обычно 1-3 минуты) ---")
                     val out = withContext(Dispatchers.IO) {
                         runCatching {
                             Gboxcore.runRouterSSH(host, sshPort, sshUser, curSshPass, script)
@@ -320,9 +349,16 @@ fun SetupBypassScreen(
                             text.lines().forEach { line ->
                                 if (line.isNotBlank()) addLog(line)
                             }
-                            if (text.contains("PREFLIGHT_FAIL") || text.contains("[FATAL]")) {
-                                errMsg = "Установка прервана на preflight. Смотрите журнал."
-                                addLog("✗ УСТАНОВКА ПРОВАЛЕНА (preflight)")
+                            val nfqCount = Regex("""NFQWS_PROCS=(\d+)""").find(text)?.groupValues?.getOrNull(1)?.toIntOrNull() ?: 0
+                            val preflightFail = text.contains("PREFLIGHT_FAIL") || text.contains("[FATAL]")
+                            val done = text.contains("INSTALL_DONE") && nfqCount > 0 && !preflightFail
+                            if (!done) {
+                                errMsg = if (preflightFail) {
+                                    "Установка прервана на проверке. Смотрите журнал ниже."
+                                } else {
+                                    "Обход не запустился (NFQWS_PROCS=$nfqCount). Проверьте журнал ниже."
+                                }
+                                addLog("✗ УСТАНОВКА НЕ ЗАВЕРШЕНА (nfqws2=$nfqCount)")
                             } else {
                                 installOk = true
                                 needSshPassInput = false

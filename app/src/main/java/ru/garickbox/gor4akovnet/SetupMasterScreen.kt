@@ -28,20 +28,14 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 /**
- * Мастер 1/2: Сервисы + подготовка флешки + установка Entware.
+ * Мастер 1/2: Единая подготовка роутера после одного честного подтверждения.
  *
- * Логика:
- *  - Тумблеры WebDAV и SSH — ЗАМОРОЖЕНЫ (обязательны, переключить нельзя).
- *    Показывают текущее состояние ИЛИ "БУДЕТ ВКЛЮЧЕНО" красным.
- *  - AdGuard — опционален. Если уже установлен — показываем "✓ УЖЕ ЕСТЬ",
- *    настройки не трогаем (пользователь подтвердил — хорошо настроен).
- *  - Кнопка "Подготовить флешку" — media initialize ext4 (п. 3.105).
- *  - Кнопка "Далее" → каскад:
- *      Этап 1: enableServicesViaRci(ssh+webdav)          ← тумблеры вкл
- *      Этап 2: detectOpkgDiskRef                         ← UUID флешки
- *      Этап 3: installEntwareViaUrl(opkg disk + initrc)  ← NDMS качает+разворачивает
- *      Этап 4: ждём :222 (dropbear)                      ← Entware готов
- *      Этап 5: опционально AdGuard — оставляем как есть или ставим
+ * Последовательность при запуске «Начать подготовку роутера →»:
+ *  1/5: Резервная копия (полный .tar.gz если :222 уже жив, либо RCI running-config).
+ *  2/5: Компоненты прошивки (opkg, opkg-kmod-netfilter, webdav, ssh) + ожидание ребута (60-90с), если чего-то не хватает.
+ *  3/5: Разметка флешки в swap + ext4 (media initialize ext4), если флешка ещё не ext4.
+ *  4/5: Включение служб (WebDAV / SSH :22) и установка Entware (офлайн через WebDAV, иначе по URL).
+ *  5/5: Ожидание SSH :222 и переход на Шаг 2/2 (установка SSID и обхода).
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -51,6 +45,7 @@ fun SetupMasterScreen(
     user: String,
     pass: String,
     prefs: Prefs,
+    onBackupSaved: (BackupEntry) -> Unit = {},
     onFinished: (entwareOk: Boolean, adguardWasInstalled: Boolean) -> Unit,
     onCancel: () -> Unit
 ) {
@@ -78,12 +73,13 @@ fun SetupMasterScreen(
             selectedMedia?.usedBy?.contains("opkg") == true
         )
     }
+
     // Прогресс
     var busy by remember { mutableStateOf(false) }
-    var stage by remember { mutableStateOf(0) }              // 0=ожидание, 1-5=этапы
+    var stage by remember { mutableStateOf(0) } // 0=ожидание, 1..5=этапы
     var errMsg by remember { mutableStateOf("") }
     var log by remember { mutableStateOf(listOf<String>()) }
-    var showConfirmFormat by remember { mutableStateOf(false) }
+    var showConfirmStart by remember { mutableStateOf(false) }
     var formatWord by remember { mutableStateOf("") }
     var ssh222PassInput by remember { mutableStateOf(prefs.sshPass) }
     var ssh222PassVisible by remember { mutableStateOf(false) }
@@ -137,6 +133,21 @@ fun SetupMasterScreen(
         }
     }
 
+    // Проверка: может ли выбранная (не-ext4) флешка вообще быть размечена роутером в ext4
+    val selMediaNow = selectedMedia
+    val mediaBlockedReason: String? = when {
+        selMediaNow == null -> "Вставьте USB-флешку в роутер и нажмите «Проверить флешку заново»."
+        mediaReady -> null
+        selMediaNow.usedBy.contains("cifs") ->
+            "Раздел ${selMediaNow.name} используется службой CIFS (общая папка). Отключите CIFS на роутере перед разметкой."
+        !selMediaNow.initializeSupported.contains("ext4") ->
+            "Накопитель ${selMediaNow.label} не поддерживает автоматическую разметку в ext4 через роутер (${
+                if (selMediaNow.initializeSupported.isEmpty()) "initialize-supported пусто"
+                else "доступно: ${selMediaNow.initializeSupported.joinToString(", ")}"
+            }). Вставьте другую USB-флешку или отформатируйте её в ext4 заранее."
+        else -> null
+    }
+
     // ЗАМОРОЖЕННЫЕ ТУМБЛЕРЫ — вычисляются из паспорта и не меняются пользователем
     val webdavState = curPassport.webdavEnabled
     val ssh22State = curPassport.ssh22Open
@@ -154,10 +165,10 @@ fun SetupMasterScreen(
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Text("Шаг 1/2", color = DeckColors.Muted, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
             Text("·", color = DeckColors.Muted, fontSize = 12.sp)
-            Text("Подготовка", color = DeckColors.Sky, fontSize = 16.sp, fontWeight = FontWeight.Bold)
+            Text("Подготовка роутера", color = DeckColors.Sky, fontSize = 16.sp, fontWeight = FontWeight.Bold)
         }
 
-        // === КОМПОНЕНТЫ ПРОШИВКИ (если на роутере не хватает OPKG / Netfilter / WebDAV) ===
+        // === КОМПОНЕНТЫ ПРОШИВКИ (только информационно — доустановятся сами после подтверждения) ===
         if (allMissingComps.isNotEmpty() && !ssh222State) {
             DeckCard(borderColor = if (missingReqComps.isNotEmpty()) DeckColors.Amber.copy(0.55f) else DeckColors.Sky.copy(0.4f)) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -168,108 +179,31 @@ fun SetupMasterScreen(
                         modifier = Modifier.size(18.dp)
                     )
                     Text(
-                        if (missingReqComps.isNotEmpty()) "НУЖНЫ КОМПОНЕНТЫ ПРОШИВКИ" else "ДОП. КОМПОНЕНТЫ ПРОШИВКИ",
+                        "КОМПОНЕНТЫ ПРОШИВКИ",
                         color = if (missingReqComps.isNotEmpty()) DeckColors.Amber else DeckColors.Sky,
                         fontWeight = FontWeight.Bold,
                         fontSize = 13.sp
                     )
                 }
                 Text(
-                    "На чистом роутере эти модули обычно выключены. Программа сама установит их через роутер и дождётся его автоматической перезагрузки (60–90 сек).",
+                    "Недостающие модули установятся автоматически после подтверждения (роутер сам скачает их и перезагрузится за ~60–90 сек).",
                     color = DeckColors.Muted, fontSize = 11.sp
                 )
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                     Text("OPKG (Entware)", color = DeckColors.Text, fontSize = 12.sp)
-                    StatusTag(if (curPassport.hasOpkgComp) "ОК" else "НУЖЕН", if (curPassport.hasOpkgComp) DeckColors.Emerald else DeckColors.Amber)
+                    StatusTag(if (curPassport.hasOpkgComp) "ОК" else "УСТАНОВИТСЯ", if (curPassport.hasOpkgComp) DeckColors.Emerald else DeckColors.Sky)
                 }
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                     Text("Модули ядра Netfilter", color = DeckColors.Text, fontSize = 12.sp)
-                    StatusTag(if (curPassport.hasNetfilterComp) "ОК" else "НУЖЕН", if (curPassport.hasNetfilterComp) DeckColors.Emerald else DeckColors.Amber)
+                    StatusTag(if (curPassport.hasNetfilterComp) "ОК" else "УСТАНОВИТСЯ", if (curPassport.hasNetfilterComp) DeckColors.Emerald else DeckColors.Sky)
                 }
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                    Text("Сервер WebDAV (быстрая заливка)", color = DeckColors.Text, fontSize = 12.sp)
+                    Text("Сервер WebDAV", color = DeckColors.Text, fontSize = 12.sp)
                     StatusTag(if (curPassport.hasWebdavComp) "ОК" else "ДОУСТАНОВИТСЯ", if (curPassport.hasWebdavComp) DeckColors.Emerald else DeckColors.Sky)
                 }
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                     Text("Сервер SSH :22", color = DeckColors.Text, fontSize = 12.sp)
                     StatusTag(if (curPassport.hasSshComp) "ОК" else "ДОУСТАНОВИТСЯ", if (curPassport.hasSshComp) DeckColors.Emerald else DeckColors.Sky)
-                }
-                Button(
-                    onClick = {
-                        scope.launch {
-                            busy = true
-                            errMsg = ""
-                            log = emptyList()
-                            val toInstall = allMissingComps.distinct()
-                            addLog("=== Установка компонентов: ${toInstall.joinToString(", ")} ===")
-                            var reqRes = withContext(Dispatchers.IO) {
-                                RciClient.installComponents(host, user, pass, toInstall)
-                            }
-                            if (reqRes.isFailure && missingReqComps.isNotEmpty() && toInstall.size > missingReqComps.size) {
-                                addLog("[WARN] Полный набор отклонён (${reqRes.exceptionOrNull()?.message}), пробую только обязательные: ${missingReqComps.joinToString(", ")}")
-                                reqRes = withContext(Dispatchers.IO) {
-                                    RciClient.installComponents(host, user, pass, missingReqComps)
-                                }
-                            }
-                            reqRes.fold(
-                                onSuccess = { msg ->
-                                    addLog("✓ $msg")
-                                    addLog("   Не выключайте роутер — жду скачивание и перезагрузку (~60-90 сек)…")
-                                    delay(15000)
-                                    var sawReboot = false
-                                    var updated = false
-                                    for (attempt in 1..45) {
-                                        val probe = withContext(Dispatchers.IO) {
-                                            RciClient.probePassport(host, user, pass)
-                                        }
-                                        val np = probe.getOrNull()
-                                        if (np == null) {
-                                            sawReboot = true
-                                            if (attempt % 2 == 1) addLog("   роутер перезагружается ($attempt/45)…")
-                                        } else {
-                                            val reqReady = np.hasOpkgComp && np.hasNetfilterComp
-                                            val allReady = reqReady &&
-                                                (!toInstall.contains("webdav") || np.hasWebdavComp) &&
-                                                (!toInstall.contains("ssh") || np.hasSshComp)
-                                            if (allReady || (sawReboot && reqReady)) {
-                                                applyPassport(np)
-                                                updated = true
-                                                addLog("✓ Роутер снова в сети! OPKG=${np.hasOpkgComp}, Netfilter=${np.hasNetfilterComp}")
-                                                break
-                                            }
-                                            if (sawReboot && !reqReady) {
-                                                applyPassport(np)
-                                                updated = true
-                                                errMsg = "Роутер перезагрузился, но OPKG или Netfilter ещё не активны. Проверьте интернет на роутере и нажмите «Проверить заново»."
-                                                addLog("⚠️ Роутер вернулся в сеть, но обязательные компоненты не активны")
-                                                break
-                                            }
-                                            if (attempt % 3 == 0) addLog("   роутер скачивает модули перед перезагрузкой ($attempt/45)…")
-                                        }
-                                        delay(4000)
-                                    }
-                                    if (!updated) {
-                                        errMsg = "Роутер обновляется дольше 3 минут. Как только Wi-Fi появится снова, нажмите «Проверить заново»."
-                                        addLog("✗ Таймаут ожидания перезагрузки")
-                                    }
-                                    busy = false
-                                },
-                                onFailure = { e ->
-                                    errMsg = "Не удалось установить компоненты: ${e.message}\nПроверьте, что у роутера есть интернет, или установите «OPKG» и «Модули ядра Netfilter» в веб-интерфейсе роутера."
-                                    addLog("✗ ${e.message}")
-                                    busy = false
-                                }
-                            )
-                        }
-                    },
-                    enabled = !busy,
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(8.dp),
-                    colors = ButtonDefaults.buttonColors(containerColor = if (missingReqComps.isNotEmpty()) DeckColors.Amber.copy(0.9f) else DeckColors.Sky)
-                ) {
-                    Icon(Icons.Outlined.Inventory2, null, modifier = Modifier.size(16.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text("Установить компоненты и дождаться перезагрузки", fontSize = 12.5.sp, fontWeight = FontWeight.Bold)
                 }
                 OutlinedButton(
                     onClick = { refreshPassportFromRouter() },
@@ -279,42 +213,42 @@ fun SetupMasterScreen(
                 ) {
                     Icon(Icons.Outlined.Refresh, null, modifier = Modifier.size(16.dp))
                     Spacer(Modifier.width(6.dp))
-                    Text("Проверить заново", fontSize = 12.sp)
+                    Text("Проверить компоненты заново", fontSize = 12.sp)
                 }
             }
         }
 
-        // === ОБЯЗАТЕЛЬНЫЕ СЕРВИСЫ (заморожены) ===
+        // === ОБЯЗАТЕЛЬНЫЕ СЕРВИСЫ (информационно) ===
         DeckCard(borderColor = DeckColors.Emerald.copy(0.4f)) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Icon(Icons.Outlined.Lock, null, tint = DeckColors.Emerald, modifier = Modifier.size(18.dp))
-                Text("ОБЯЗАТЕЛЬНЫЕ СЕРВИСЫ", color = DeckColors.Emerald, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                Text("СЕРВИСЫ РОУТЕРА", color = DeckColors.Emerald, fontWeight = FontWeight.Bold, fontSize = 13.sp)
             }
             Text(
-                "Эти сервисы нужны для заливки архива и управления. Включатся автоматически при нажатии «Далее».",
+                "Перед любыми изменениями программа автоматически сохранит резервную копию (бэкап) роутера.",
                 color = DeckColors.Muted, fontSize = 11.sp
             )
             FrozenToggle(
                 title = "WebDAV :80/install",
-                subtitle = "Файловый сервер для заливки архива Entware с телефона",
+                subtitle = "Файловый сервер для быстрой заливки Entware с телефона",
                 currentlyOn = webdavState
             )
             FrozenToggle(
                 title = "SSH :22",
-                subtitle = "Системный SSH роутера (опционально, если установлен компонент)",
+                subtitle = "Системный SSH роутера (если установлен компонент)",
                 currentlyOn = ssh22State
             )
             HorizontalDivider(color = DeckColors.Border)
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 Icon(
                     if (ssh222State) Icons.Outlined.CheckCircle else Icons.Outlined.Schedule,
-                    null, tint = if (ssh222State) DeckColors.Emerald else DeckColors.Amber,
+                    null, tint = if (ssh222State) DeckColors.Emerald else DeckColors.Sky,
                     modifier = Modifier.size(14.dp)
                 )
                 Text(
                     if (ssh222State) "Entware уже развёрнут (SSH :222 живой)"
-                    else "Entware ещё не развёрнут (SSH :222 поднимется сам на «Далее», пароль будет keenetic)",
-                    color = if (ssh222State) DeckColors.Emerald else DeckColors.Amber,
+                    else "Entware будет установлен автоматически (пароль SSH :222 — keenetic)",
+                    color = if (ssh222State) DeckColors.Emerald else DeckColors.Sky,
                     fontSize = 11.sp
                 )
             }
@@ -422,32 +356,22 @@ fun SetupMasterScreen(
                                 )
                             }
                             StatusTag(
-                                if (readyItem) "EXT4" else "НУЖНА ПОДГОТОВКА",
+                                if (readyItem) "EXT4 ГОТОВА" else "БУДЕТ EXT4",
                                 if (readyItem) DeckColors.Emerald else DeckColors.Amber
                             )
                         }
                     }
                 }
 
-                if (!mediaReady) {
+                if (mediaBlockedReason != null) {
+                    Text("⚠️ $mediaBlockedReason", color = DeckColors.Rose, fontSize = 11.5.sp)
+                } else if (!mediaReady) {
                     Text(
-                        "⚠️ Подготовка ПЕРЕФОРМАТИРУЕТ флешку: удалит все файлы, создаст swap + ext4. " +
-                        "Это уничтожит старые данные — если там что-то важное, сначала сохраните.",
+                        "⚠️ После подтверждения ниже флешка будет отформатирована в ext4 (все файлы на ней сотрутся).",
                         color = DeckColors.Amber, fontSize = 11.sp
                     )
-                    Button(
-                        onClick = { formatWord = ""; showConfirmFormat = true },
-                        enabled = !busy,
-                        modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(8.dp),
-                        colors = ButtonDefaults.buttonColors(containerColor = DeckColors.Amber.copy(0.85f))
-                    ) {
-                        Icon(Icons.Outlined.Storage, null, modifier = Modifier.size(16.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text("Подготовить флешку (ext4)", fontSize = 13.sp)
-                    }
                 } else {
-                    StatusTag("✓ УЖЕ ГОТОВА (ext4)", DeckColors.Emerald)
+                    StatusTag("✓ УЖЕ ГОТОВА (ext4 — файлы не тронем)", DeckColors.Emerald)
                 }
             }
             OutlinedButton(
@@ -513,185 +437,22 @@ fun SetupMasterScreen(
             OutlinedButton(
                 onClick = onCancel,
                 enabled = !busy,
-                modifier = Modifier.weight(0.35f),
+                modifier = Modifier.weight(0.32f),
                 shape = RoundedCornerShape(8.dp)
             ) { Text("Отмена", fontSize = 13.sp) }
 
             Button(
                 onClick = {
-                    if (missingReqComps.isNotEmpty() && !ssh222State) {
-                        errMsg = "Сначала установите обязательные компоненты прошивки (OPKG и Netfilter)"
+                    if (mediaBlockedReason != null) {
+                        errMsg = mediaBlockedReason
                         return@Button
                     }
-                    if (selectedMedia == null) {
-                        errMsg = "Флешка не выбрана"
-                        return@Button
-                    }
-                    if (!mediaReady) {
-                        errMsg = "Сначала подготовьте флешку (ext4)"
-                        return@Button
-                    }
-                    if (ssh222State) {
-                        // Entware уже жив → только добить WebDAV если надо, и на Шаг 2/2.
-                        scope.launch {
-                            busy = true; errMsg = ""; log = emptyList()
-                            try {
-                                if (!webdavState && curPassport.hasWebdavComp) {
-                                    stage = 1
-                                    addLog("=== Этап 1/4: Включаю обязательные сервисы (WebDAV) ===")
-                                    val r = withContext(Dispatchers.IO) {
-                                        RciClient.enableServicesViaRci(host, user, pass, curPassport.hasSshComp, true)
-                                    }
-                                    r.fold(
-                                        onSuccess = { addLog("✓ $it") },
-                                        onFailure = {
-                                            errMsg = "Не удалось включить сервисы: ${it.message}"
-                                            addLog("✗ ${it.message}"); busy = false; stage = 0; return@launch
-                                        }
-                                    )
-                                } else {
-                                    addLog("=== Entware :222 уже запущен ===")
-                                }
-                                addLog("✓ Entware уже установлен — пропускаю Этапы 2-4")
-                                if (ssh222PassInput.isNotBlank()) prefs.sshPass = ssh222PassInput
-                                prefs.entwareInstalled = true
-                                prefs.adguardInstalled = adguardAlready
-                                prefs.optAdguard = if (adguardAlready) false else wantAdguard
-                                prefs.lastInstallTs = System.currentTimeMillis()
-                                busy = false
-                                onFinished(true, adguardAlready)
-                            } catch (e: Exception) {
-                                errMsg = e.message ?: "Ошибка: ${e.javaClass.simpleName}"
-                                addLog("✗ ИСКЛЮЧЕНИЕ: ${e.message}"); busy = false; stage = 0
-                            }
-                        }
-                        return@Button
-                    }
-                    scope.launch {
-                        busy = true
-                        errMsg = ""
-                        log = emptyList()
-                        try {
-                            // ЭТАП 1: включить обязательные сервисы (если компоненты установлены)
-                            stage = 1
-                            val canSsh22 = curPassport.hasSshComp
-                            val canWebdav = curPassport.hasWebdavComp
-                            if (!canSsh22 && !canWebdav) {
-                                addLog("=== Этап 1/4: Компоненты WebDAV/SSH:22 не стоят — сразу перехожу к онлайн-установке Entware ===")
-                            } else {
-                                addLog("=== Этап 1/4: Включаю сервисы (WebDAV=$canWebdav, SSH:22=$canSsh22) ===")
-                                val svcRes = withContext(Dispatchers.IO) {
-                                    RciClient.enableServicesViaRci(
-                                        host, user, pass,
-                                        enableSsh = canSsh22,
-                                        enableWebdav = canWebdav,
-                                        enableFtp = false
-                                    )
-                                }
-                                svcRes.fold(
-                                    onSuccess = { addLog("✓ $it") },
-                                    onFailure = {
-                                        errMsg = "Не удалось включить сервисы: ${it.message}"
-                                        addLog("✗ ОШИБКА: ${it.message}")
-                                        busy = false; stage = 0; return@launch
-                                    }
-                                )
-                            }
-
-                            // ЭТАП 2: определить UUID флешки / storage
-                            stage = 2
-                            addLog("=== Этап 2/4: Определяю диск и архив Entware (${curPassport.entwareArch}) ===")
-                            val selMedia = selectedMedia!!
-                            val fallbackRef = when {
-                                selMedia.isInternalStorage && selMedia.uuid.isBlank() -> "storage:/"
-                                selMedia.uuid.isNotBlank() -> "${selMedia.uuid}:/"
-                                else -> "${selMedia.label}:/"
-                            }
-                            val diskRef = withContext(Dispatchers.IO) {
-                                RciClient.detectOpkgDiskRef(host, user, pass)
-                            }.getOrElse { fallbackRef }
-                            addLog("✓ diskRef: $diskRef")
-                            curPassport = withContext(Dispatchers.IO) {
-                                RciClient.probePassport(host, user, pass).getOrDefault(curPassport)
-                            }
-                            val targetMedia = curPassport.mediaList.firstOrNull {
-                                it.name == selMedia.name && (it.isExt4 || it.usedBy.contains("opkg"))
-                            } ?: selMedia
-
-                            // ЭТАП 3: Сначала офлайн-установка через WebDAV с телефона (если есть WebDAV), иначе по URL под архитектуру роутера
-                            stage = 3
-                            addLog("=== Этап 3/4: Заливка ${curPassport.entwareInstaller} + opkg disk + initrc ===")
-                            val webdavRes = if (canWebdav) {
-                                withContext(Dispatchers.IO) {
-                                    OfflineAssets.uploadEntwareViaWebdavAndConfigure(
-                                        context = ctx,
-                                        passport = curPassport,
-                                        user = user,
-                                        pass = pass,
-                                        targetMedia = targetMedia
-                                    ) { msg -> addLog("   $msg") }
-                                }
-                            } else {
-                                Result.failure(IllegalStateException("Компонент WebDAV не установлен"))
-                            }
-                            if (webdavRes.isSuccess) {
-                                addLog("✓ ${webdavRes.getOrNull()}")
-                            } else {
-                                addLog("[WARN] WebDAV-заливка не удалась: ${webdavRes.exceptionOrNull()?.message}")
-                                addLog("   Пробую онлайн-установку NDMS по URL (${curPassport.entwareArch})...")
-                                val urls = RciClient.buildEntwareUrls(curPassport.entwareArch, curPassport.entwareInstaller)
-                                val installRes = withContext(Dispatchers.IO) {
-                                    RciClient.installEntwareViaUrl(host, user, pass, diskRef, urls)
-                                }
-                                installRes.fold(
-                                    onSuccess = { addLog("✓ $it") },
-                                    onFailure = {
-                                        errMsg = "Entware не установлен: ${it.message}"
-                                        addLog("✗ ОШИБКА: ${it.message}")
-                                        busy = false; stage = 0; return@launch
-                                    }
-                                )
-                            }
-
-                            // ЭТАП 4: ждать :222
-                            stage = 4
-                            addLog("=== Этап 4/4: Жду SSH :222 (60-90 сек) ===")
-                            var sshUp = false
-                            for (attempt in 1..40) {
-                                delay(3000)
-                                val ok = withContext(Dispatchers.IO) { Gboxcore.probeTCP(host, 222, 3000) }
-                                if (attempt % 3 == 0 || ok) {
-                                    addLog("   попытка $attempt/40 → ${if (ok) "OK!" else "refused"}")
-                                }
-                                if (ok) { sshUp = true; break }
-                            }
-                            if (!sshUp) {
-                                errMsg = "SSH :222 не поднялся за 120 сек. NDMS может ещё разворачивать installer. Проверьте через 30 сек."
-                                addLog("✗ ТАЙМАУТ :222")
-                                busy = false; stage = 0; return@launch
-                            }
-
-                            // УСПЕХ
-                            stage = 5
-                            addLog("✓ SSH :222 доступен")
-                            addLog("=== УСТАНОВКА ЗАВЕРШЕНА ===")
-                            prefs.sshPass = "keenetic"
-                            prefs.entwareInstalled = true
-                            prefs.adguardInstalled = adguardAlready
-                            prefs.optAdguard = if (adguardAlready) false else wantAdguard
-                            prefs.lastInstallTs = System.currentTimeMillis()
-
-                            busy = false
-                            onFinished(true, adguardAlready)
-                        } catch (e: Exception) {
-                            errMsg = e.message ?: "Ошибка: ${e.javaClass.simpleName}"
-                            addLog("✗ ИСКЛЮЧЕНИЕ: ${e.message}")
-                            busy = false; stage = 0
-                        }
-                    }
+                    errMsg = ""
+                    formatWord = ""
+                    showConfirmStart = true
                 },
-                enabled = !busy && (ssh222State || missingReqComps.isEmpty()) && mediaReady && selectedMedia != null,
-                modifier = Modifier.weight(0.65f),
+                enabled = !busy && selectedMedia != null && mediaBlockedReason == null,
+                modifier = Modifier.weight(0.68f),
                 shape = RoundedCornerShape(8.dp),
                 colors = ButtonDefaults.buttonColors(containerColor = DeckColors.Sky)
             ) {
@@ -701,11 +462,12 @@ fun SetupMasterScreen(
                 }
                 Text(
                     when {
-                        busy && stage > 0 -> "Этап $stage/4…"
+                        busy && stage > 0 -> "Этап $stage/5…"
                         busy -> "Выполняю…"
-                        missingReqComps.isNotEmpty() && !ssh222State -> "Сначала установите компоненты ↑"
-                        mediaReady -> "Далее →"
-                        else -> "Сначала подготовьте флешку ↑"
+                        selectedMedia == null -> "Вставьте USB-флешку ↑"
+                        mediaBlockedReason != null -> "Смените флешку ↑"
+                        ssh222State && mediaReady -> "Далее (бэкап и Шаг 2) →"
+                        else -> "Начать подготовку роутера →"
                     },
                     fontSize = 13.sp, fontWeight = FontWeight.Bold
                 )
@@ -721,62 +483,278 @@ fun SetupMasterScreen(
         }
     }
 
-    // === ДИАЛОГ ПОДГОТОВКИ ФЛЕШКИ ===
-    if (showConfirmFormat) {
-        val mediaName = selectedMedia?.name.orEmpty()
+    // === ЧЕСТНОЕ ПРЕДУПРЕЖДЕНИЕ И ПОДТВЕРЖДЕНИЕ ПЕРЕД СТАРТОМ ===
+    if (showConfirmStart) {
+        val targetMediaSnap = selectedMedia
+        val willFormatUsb = !mediaReady && targetMediaSnap != null
+        val willInstallComps = allMissingComps.isNotEmpty() && !ssh222State
         AlertDialog(
-            onDismissRequest = { if (!busy) showConfirmFormat = false },
-            title = { Text("Подготовить флешку в ext4?", fontWeight = FontWeight.Bold, fontSize = 15.sp) },
+            onDismissRequest = { if (!busy) showConfirmStart = false },
+            title = {
+                Text("Подтвердите подготовку роутера", fontWeight = FontWeight.Bold, fontSize = 15.sp)
+            },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Column(
+                    modifier = Modifier.verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
                     Text(
-                        "ВСЕ ДАННЫЕ на ${selectedMedia?.label ?: "флешке"} будут безвозвратно удалены! " +
-                        "Будет создана новая разметка: swap + ext4 (Справочник NDMS 5.1, п. 3.105).",
-                        color = DeckColors.Rose, fontSize = 12.sp
+                        "После подтверждения программа выполнит на роутере следующие действия:",
+                        color = DeckColors.Text, fontSize = 12.sp, fontWeight = FontWeight.SemiBold
                     )
-                    Text("Введите EXT4 для подтверждения:", color = DeckColors.Text, fontSize = 12.sp)
-                    OutlinedTextField(
-                        value = formatWord,
-                        onValueChange = { formatWord = it },
-                        placeholder = { Text("EXT4") },
-                        singleLine = true,
-                        enabled = !busy
+
+                    Text(
+                        if (ssh222State)
+                            "1. Резервная копия: сохранит полный бэкап (/opt + конфиг роутера) или конфиг в память приложения для безопасного отката."
+                        else
+                            "1. Резервная копия: сохранит текущий конфиг роутера в память приложения ДО любых изменений.",
+                        color = DeckColors.Emerald, fontSize = 11.5.sp
                     )
+
+                    if (willInstallComps) {
+                        Text(
+                            "2. Компоненты и перезагрузка: установит ${allMissingComps.joinToString(", ")} и дождётся автоматической перезагрузки роутера (~60–90 сек). Не выключайте питание.",
+                            color = DeckColors.Sky, fontSize = 11.5.sp
+                        )
+                    }
+
+                    if (willFormatUsb) {
+                        Surface(
+                            color = Color(0xFF3B0F0F),
+                            shape = RoundedCornerShape(8.dp),
+                            border = BorderStroke(1.dp, DeckColors.Rose.copy(0.7f)),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                Text(
+                                    "⚠️ ВСЯ ИНФОРМАЦИЯ НА USB-ФЛЕШКЕ БУДЕТ СТЁРТА!",
+                                    color = DeckColors.Rose, fontWeight = FontWeight.Bold, fontSize = 12.sp
+                                )
+                                Text(
+                                    "Накопитель «${targetMediaSnap?.label ?: targetMediaSnap?.name}» " +
+                                        "(${targetMediaSnap?.totalMb ?: 0} МБ, ФС: ${targetMediaSnap?.fsType?.ifBlank { "?" }}) " +
+                                        "будет переформатирован в swap + ext4. Если на флешке есть нужные файлы — сначала скопируйте их.",
+                                    color = Color(0xFFFCA5A5), fontSize = 11.sp
+                                )
+                            }
+                        }
+                    } else {
+                        Text(
+                            "• USB-флешка «${targetMediaSnap?.label ?: targetMediaSnap?.name}» уже в ext4 — форматировать и стирать файлы НЕ будем.",
+                            color = DeckColors.Emerald, fontSize = 11.5.sp
+                        )
+                    }
+
+                    Text(
+                        if (ssh222State)
+                            "• Проверит службы (Entware :222 уже работает) и перейдёт к Шагу 2 (установка обхода и Wi-Fi)."
+                        else
+                            "• Включит нужные службы, установит Entware на флешку и дождётся запуска SSH :222.",
+                        color = DeckColors.Text, fontSize = 11.5.sp
+                    )
+
+                    if (willFormatUsb) {
+                        Text("Введите EXT4 для подтверждения:", color = DeckColors.Text, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                        OutlinedTextField(
+                            value = formatWord,
+                            onValueChange = { formatWord = it },
+                            placeholder = { Text("EXT4") },
+                            singleLine = true,
+                            enabled = !busy
+                        )
+                    }
                 }
             },
             confirmButton = {
                 Button(
-                    enabled = !busy && formatWord.trim().equals("EXT4", true) && mediaName.isNotBlank(),
-                    colors = ButtonDefaults.buttonColors(containerColor = DeckColors.Rose),
+                    enabled = !busy && (!willFormatUsb || formatWord.trim().equals("EXT4", true)),
+                    colors = ButtonDefaults.buttonColors(containerColor = if (willFormatUsb) DeckColors.Rose else DeckColors.Emerald),
                     onClick = {
-                        showConfirmFormat = false
+                        showConfirmStart = false
                         formatWord = ""
                         scope.launch {
                             busy = true
                             errMsg = ""
                             log = emptyList()
-                            addLog("=== media $mediaName initialize ext4 ===")
-                            val res = withContext(Dispatchers.IO) {
-                                RciClient.initializeMediaExt4(host, user, pass, mediaName)
-                            }
-                            res.fold(
-                                onSuccess = {
-                                    addLog("✓ $it")
-                                    addLog("   ждём 10-30 сек, NDMS размечает в фоне…")
+                            try {
+                                // === ЭТАП 1/5: ЧЕСТНЫЙ БЭКАП ДО ИЗМЕНЕНИЙ ===
+                                stage = 1
+                                addLog("=== Этап 1/5: Создаю резервную копию до изменений ===")
+                                var backupOk = false
+                                if (ssh222State) {
+                                    val tmpFile = prefs.allocateStreamBackupTempFile("Полный_до_мастера", "tar.gz")
+                                    val streamedSize = withContext(Dispatchers.IO) {
+                                        runCatching {
+                                            Gboxcore.pullFileSSH(
+                                                host, prefs.sshPort, prefs.sshUser,
+                                                ssh222PassInput.ifBlank { prefs.sshPass },
+                                                GboxScripts.FULL_BACKUP_TAR_CMD,
+                                                tmpFile.absolutePath
+                                            )
+                                        }.getOrDefault(0L)
+                                    }
+                                    val crcOk = if (streamedSize > 50_000L) withContext(Dispatchers.IO) {
+                                        prefs.verifyGzipArchive(tmpFile).isSuccess
+                                    } else false
+                                    if (streamedSize > 50_000L && crcOk) {
+                                        val entry = prefs.commitStreamedBackupFile(
+                                            tmpFile,
+                                            "Полный до мастера",
+                                            curPassport.model,
+                                            format = "tar_v2",
+                                            isProtected = true
+                                        )
+                                        onBackupSaved(entry)
+                                        addLog("✓ Полный бэкап (.tar.gz) сохранён: ${entry.sizeBytes / 1024} КБ")
+                                        backupOk = true
+                                    } else {
+                                        tmpFile.delete()
+                                    }
+                                }
+                                if (!backupOk) {
+                                    val cfgRes = RciClient.fetchRunningConfig(host, user, pass)
+                                    cfgRes.fold(
+                                        onSuccess = { cfg ->
+                                            if (cfg.isNotBlank()) {
+                                                val entry = prefs.saveBackup(
+                                                    label = "Конфиг до мастера",
+                                                    model = curPassport.model,
+                                                    configText = cfg,
+                                                    isProtected = true
+                                                )
+                                                onBackupSaved(entry)
+                                                addLog("✓ Бэкап конфига роутера сохранён (${entry.sizeBytes / 1024} КБ)")
+                                                backupOk = true
+                                            }
+                                        },
+                                        onFailure = { e ->
+                                            addLog("✗ Ошибка чтения конфига для бэкапа: ${e.message}")
+                                        }
+                                    )
+                                }
+                                if (!backupOk) {
+                                    errMsg = "Не удалось создать резервную копию до изменений. Установка остановлена ради безопасности."
+                                    busy = false; stage = 0; return@launch
+                                }
+
+                                // === ЭТАП 2/5: КОМПОНЕНТЫ ПРОШИВКИ + ОЖИДАНИЕ ПЕРЕЗАГРУЗКИ ===
+                                stage = 2
+                                val compsNeededNow = (buildList {
+                                    if (!curPassport.hasOpkgComp) add("opkg")
+                                    if (!curPassport.hasNetfilterComp) add("opkg-kmod-netfilter")
+                                    if (!curPassport.hasWebdavComp) add("webdav")
+                                    if (!curPassport.hasSshComp) add("ssh")
+                                }).distinct()
+                                val reqCompsNow = buildList {
+                                    if (!curPassport.hasOpkgComp) add("opkg")
+                                    if (!curPassport.hasNetfilterComp) add("opkg-kmod-netfilter")
+                                }
+                                if (compsNeededNow.isNotEmpty() && !curPassport.ssh222Open) {
+                                    addLog("=== Этап 2/5: Устанавливаю компоненты (${compsNeededNow.joinToString(", ")}) ===")
+                                    var reqRes = withContext(Dispatchers.IO) {
+                                        RciClient.installComponents(host, user, pass, compsNeededNow)
+                                    }
+                                    if (reqRes.isFailure && reqCompsNow.isNotEmpty() && compsNeededNow.size > reqCompsNow.size) {
+                                        addLog("[WARN] Полный набор отклонён (${reqRes.exceptionOrNull()?.message}), ставлю обязательные: ${reqCompsNow.joinToString(", ")}")
+                                        reqRes = withContext(Dispatchers.IO) {
+                                            RciClient.installComponents(host, user, pass, reqCompsNow)
+                                        }
+                                    }
+                                    reqRes.fold(
+                                        onSuccess = { msg -> addLog("✓ $msg") },
+                                        onFailure = { e ->
+                                            errMsg = "Не удалось установить компоненты: ${e.message}\nПроверьте интернет на роутере."
+                                            addLog("✗ ${e.message}")
+                                            busy = false; stage = 0; return@launch
+                                        }
+                                    )
+                                    addLog("   Не выключайте роутер — жду скачивание и перезагрузку (~60-90 сек)…")
+                                    delay(15000)
+                                    var sawReboot = false
+                                    var rebootOk = false
+                                    for (attempt in 1..45) {
+                                        val probe = withContext(Dispatchers.IO) { RciClient.probePassport(host, user, pass) }
+                                        val np = probe.getOrNull()
+                                        if (np == null) {
+                                            sawReboot = true
+                                            if (attempt % 2 == 1) addLog("   роутер перезагружается ($attempt/45)…")
+                                        } else {
+                                            val reqReady = np.hasOpkgComp && np.hasNetfilterComp
+                                            val allReady = reqReady &&
+                                                (!compsNeededNow.contains("webdav") || np.hasWebdavComp) &&
+                                                (!compsNeededNow.contains("ssh") || np.hasSshComp)
+                                            if (allReady || (sawReboot && reqReady)) {
+                                                applyPassport(np)
+                                                rebootOk = true
+                                                addLog("✓ Роутер снова в сети! OPKG=${np.hasOpkgComp}, Netfilter=${np.hasNetfilterComp}")
+                                                break
+                                            }
+                                            if (sawReboot && !reqReady) {
+                                                applyPassport(np)
+                                                errMsg = "Роутер перезагрузился, но OPKG или Netfilter ещё не активны. Проверьте интернет на роутере."
+                                                addLog("✗ Обязательные компоненты не активны после перезагрузки")
+                                                busy = false; stage = 0; return@launch
+                                            }
+                                            if (attempt % 3 == 0) addLog("   роутер ещё качает модули перед перезагрузкой ($attempt/45)…")
+                                        }
+                                        delay(4000)
+                                    }
+                                    if (!rebootOk) {
+                                        errMsg = "Не дождался возврата роутера за 3 минуты. Когда Wi-Fi восстановится, нажмите «Проверить флешку заново»."
+                                        addLog("✗ Таймаут ожидания перезагрузки")
+                                        busy = false; stage = 0; return@launch
+                                    }
+                                    // После перезагрузки USB-диск может монтироваться на 3-6 секунд позже веб-интерфейса
+                                    if (selectedMedia == null) {
+                                        for (w in 1..4) {
+                                            delay(3000)
+                                            val p2 = withContext(Dispatchers.IO) { RciClient.probePassport(host, user, pass) }.getOrNull()
+                                            if (p2 != null) {
+                                                applyPassport(p2)
+                                                if (selectedMedia != null) break
+                                            }
+                                        }
+                                    }
+                                } else {
+                                    addLog("=== Этап 2/5: Компоненты прошивки уже готовы — пропускаю ===")
+                                }
+
+                                // === ЭТАП 3/5: РАЗМЕТКА USB В EXT4 (ЕСЛИ ЕЩЁ НЕ EXT4) ===
+                                stage = 3
+                                val curSel = selectedMedia
+                                if (curSel == null) {
+                                    errMsg = "Накопитель не найден после перезагрузки. Нажмите «Проверить флешку заново»."
+                                    addLog("✗ Накопитель не найден")
+                                    busy = false; stage = 0; return@launch
+                                }
+                                if (!mediaReady) {
+                                    val mName = curSel.name
+                                    addLog("=== Этап 3/5: Форматирую $mName (${curSel.label}) в swap + ext4 ===")
+                                    val fmtRes = withContext(Dispatchers.IO) {
+                                        RciClient.initializeMediaExt4(host, user, pass, mName)
+                                    }
+                                    fmtRes.fold(
+                                        onSuccess = { addLog("✓ $it") },
+                                        onFailure = { e ->
+                                            errMsg = "Не удалось отформатировать флешку: ${e.message}"
+                                            addLog("✗ ${e.message}")
+                                            busy = false; stage = 0; return@launch
+                                        }
+                                    )
+                                    addLog("   жду завершения разметки в ext4 (до 90 сек)…")
                                     var formattedOk = false
                                     for (attempt in 1..30) {
                                         delay(3000)
-                                        val check = withContext(Dispatchers.IO) {
+                                        val checkPassport = withContext(Dispatchers.IO) {
                                             RciClient.probePassport(host, user, pass)
-                                        }
-                                        val checkPassport = check.getOrNull()
+                                        }.getOrNull()
                                         if (checkPassport != null) curPassport = checkPassport
                                         val list = checkPassport?.mediaList.orEmpty()
-                                        val found = list.firstOrNull { it.name == mediaName && it.isExt4 }
-                                            ?: list.firstOrNull { it.name == mediaName && !it.fsType.equals("swap", ignoreCase = true) }
-                                            ?: list.firstOrNull { it.name == mediaName }
+                                        val found = list.firstOrNull { it.name == mName && it.isExt4 }
+                                            ?: list.firstOrNull { it.name == mName && !it.fsType.equals("swap", ignoreCase = true) }
+                                            ?: list.firstOrNull { it.name == mName }
                                         if (found?.isExt4 == true) {
-                                            addLog("✓ флешка готова: ext4 (${found.freeMb}/${found.totalMb} МБ)")
+                                            addLog("✓ Флешка готова: ext4 (${found.freeMb}/${found.totalMb} МБ)")
                                             selectedMedia = found
                                             mediaReady = true
                                             formattedOk = true
@@ -786,22 +764,157 @@ fun SetupMasterScreen(
                                     }
                                     if (!formattedOk) {
                                         errMsg = "Роутер ещё не завершил разметку в ext4 за 90 сек. Подождите ~20 сек и нажмите «Проверить флешку заново»."
-                                        addLog("⚠️ Разметка в ext4 ещё идёт — проверьте флешку через 20 сек")
+                                        addLog("✗ Таймаут разметки ext4")
+                                        busy = false; stage = 0; return@launch
                                     }
-                                    busy = false
-                                },
-                                onFailure = {
-                                    addLog("✗ ${it.message}")
-                                    errMsg = "Не удалось переформатировать: ${it.message}"
-                                    busy = false
+                                } else {
+                                    addLog("=== Этап 3/5: Накопитель уже в ext4 — форматирование не требуется ===")
                                 }
-                            )
+
+                                // === ЭТАП 4/5: СЕРВИСЫ + УСТАНОВКА ENTWARE ===
+                                stage = 4
+                                val canSsh22 = curPassport.hasSshComp
+                                val canWebdav = curPassport.hasWebdavComp
+                                if (curPassport.ssh222Open) {
+                                    if (!curPassport.webdavEnabled && canWebdav) {
+                                        addLog("=== Этап 4/5: Включаю WebDAV (Entware :222 уже работает) ===")
+                                        val r = withContext(Dispatchers.IO) {
+                                            RciClient.enableServicesViaRci(host, user, pass, canSsh22, true, false)
+                                        }
+                                        r.fold(
+                                            onSuccess = { addLog("✓ $it") },
+                                            onFailure = {
+                                                errMsg = "Не удалось включить сервисы: ${it.message}"
+                                                addLog("✗ ${it.message}"); busy = false; stage = 0; return@launch
+                                            }
+                                        )
+                                    } else {
+                                        addLog("=== Этап 4/5: Entware :222 уже запущен ===")
+                                    }
+                                    stage = 5
+                                    if (ssh222PassInput.isNotBlank()) prefs.sshPass = ssh222PassInput
+                                    prefs.entwareInstalled = true
+                                    prefs.adguardInstalled = adguardAlready
+                                    prefs.optAdguard = if (adguardAlready) false else wantAdguard
+                                    prefs.lastInstallTs = System.currentTimeMillis()
+                                    busy = false
+                                    onFinished(true, adguardAlready)
+                                    return@launch
+                                }
+
+                                if (!canSsh22 && !canWebdav) {
+                                    addLog("=== Этап 4/5: Компоненты WebDAV/SSH:22 не установлены — перехожу к онлайн-установке Entware ===")
+                                } else {
+                                    addLog("=== Этап 4/5: Включаю сервисы (WebDAV=$canWebdav, SSH:22=$canSsh22) и ставлю Entware ===")
+                                    val svcRes = withContext(Dispatchers.IO) {
+                                        RciClient.enableServicesViaRci(host, user, pass, enableSsh = canSsh22, enableWebdav = canWebdav, enableFtp = false)
+                                    }
+                                    svcRes.fold(
+                                        onSuccess = { addLog("✓ $it") },
+                                        onFailure = {
+                                            errMsg = "Не удалось включить сервисы: ${it.message}"
+                                            addLog("✗ ОШИБКА: ${it.message}")
+                                            busy = false; stage = 0; return@launch
+                                        }
+                                    )
+                                }
+
+                                val selMedia = selectedMedia!!
+                                val fallbackRef = when {
+                                    selMedia.isInternalStorage && selMedia.uuid.isBlank() -> "storage:/"
+                                    selMedia.uuid.isNotBlank() -> "${selMedia.uuid}:/"
+                                    else -> "${selMedia.label}:/"
+                                }
+                                val diskRef = withContext(Dispatchers.IO) {
+                                    RciClient.detectOpkgDiskRef(host, user, pass)
+                                }.getOrElse { fallbackRef }
+                                addLog("✓ diskRef: $diskRef")
+                                curPassport = withContext(Dispatchers.IO) {
+                                    RciClient.probePassport(host, user, pass).getOrDefault(curPassport)
+                                }
+                                val targetMedia = curPassport.mediaList.firstOrNull {
+                                    it.name == selMedia.name && (it.isExt4 || it.usedBy.contains("opkg"))
+                                } ?: selMedia
+
+                                addLog("   заливка ${curPassport.entwareInstaller} + opkg disk + initrc…")
+                                val webdavRes = if (canWebdav) {
+                                    withContext(Dispatchers.IO) {
+                                        OfflineAssets.uploadEntwareViaWebdavAndConfigure(
+                                            context = ctx,
+                                            passport = curPassport,
+                                            user = user,
+                                            pass = pass,
+                                            targetMedia = targetMedia
+                                        ) { msg -> addLog("   $msg") }
+                                    }
+                                } else {
+                                    Result.failure(IllegalStateException("Компонент WebDAV не установлен"))
+                                }
+                                if (webdavRes.isSuccess) {
+                                    addLog("✓ ${webdavRes.getOrNull()}")
+                                } else {
+                                    addLog("[WARN] WebDAV-заливка не удалась: ${webdavRes.exceptionOrNull()?.message}")
+                                    addLog("   Пробую онлайн-установку NDMS по URL (${curPassport.entwareArch})…")
+                                    val urls = RciClient.buildEntwareUrls(curPassport.entwareArch, curPassport.entwareInstaller)
+                                    val installRes = withContext(Dispatchers.IO) {
+                                        RciClient.installEntwareViaUrl(host, user, pass, diskRef, urls)
+                                    }
+                                    installRes.fold(
+                                        onSuccess = { addLog("✓ $it") },
+                                        onFailure = {
+                                            errMsg = "Entware не установлен: ${it.message}"
+                                            addLog("✗ ОШИБКА: ${it.message}")
+                                            busy = false; stage = 0; return@launch
+                                        }
+                                    )
+                                }
+
+                                // === ЭТАП 5/5: ЖДЁМ SSH :222 ===
+                                stage = 5
+                                addLog("=== Этап 5/5: Жду запуск SSH :222 (60-90 сек) ===")
+                                var sshUp = false
+                                for (attempt in 1..40) {
+                                    delay(3000)
+                                    val ok = withContext(Dispatchers.IO) { Gboxcore.probeTCP(host, 222, 3000) }
+                                    if (attempt % 3 == 0 || ok) {
+                                        addLog("   попытка $attempt/40 → ${if (ok) "OK!" else "refused"}")
+                                    }
+                                    if (ok) { sshUp = true; break }
+                                }
+                                if (!sshUp) {
+                                    errMsg = "SSH :222 не поднялся за 120 сек. NDMS может ещё разворачивать installer — подождите 30 сек и нажмите ещё раз."
+                                    addLog("✗ ТАЙМАУТ :222")
+                                    busy = false; stage = 0; return@launch
+                                }
+
+                                addLog("✓ SSH :222 доступен")
+                                addLog("=== ПОДГОТОВКА РОУТЕРА ЗАВЕРШЕНА ===")
+                                prefs.sshPass = "keenetic"
+                                prefs.entwareInstalled = true
+                                prefs.adguardInstalled = adguardAlready
+                                prefs.optAdguard = if (adguardAlready) false else wantAdguard
+                                prefs.lastInstallTs = System.currentTimeMillis()
+                                busy = false
+                                onFinished(true, adguardAlready)
+                            } catch (e: Exception) {
+                                errMsg = e.message ?: "Ошибка: ${e.javaClass.simpleName}"
+                                addLog("✗ ИСКЛЮЧЕНИЕ: ${e.message}")
+                                busy = false; stage = 0
+                            }
                         }
                     }
-                ) { Text("Подготовить", fontSize = 13.sp, fontWeight = FontWeight.Bold) }
+                ) {
+                    Text(
+                        if (willFormatUsb) "Подтверждаю — стереть USB и начать" else "Подтвердить и начать",
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
             },
             dismissButton = {
-                TextButton(onClick = { showConfirmFormat = false }, enabled = !busy) { Text("Отмена") }
+                TextButton(onClick = { showConfirmStart = false }, enabled = !busy) {
+                    Text("Отмена")
+                }
             }
         )
     }
@@ -809,7 +922,7 @@ fun SetupMasterScreen(
 
 /**
  * Информационный тумблер — показывает состояние, но НЕ реагирует на клик.
- * Голубой "ВКЛЮЧИТСЯ САМО" = сейчас выключено, включится автоматически на «Далее».
+ * Голубой "ВКЛЮЧИТСЯ САМО" = сейчас выключено, включится автоматически при запуске.
  * Зелёный "ВКЛ" = уже включено.
  */
 @Composable
