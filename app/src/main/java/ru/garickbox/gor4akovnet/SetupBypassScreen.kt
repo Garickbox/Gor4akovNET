@@ -62,6 +62,10 @@ fun SetupBypassScreen(
 
     val adguardAlready = prefs.adguardInstalled
 
+    var curSshPass by remember { mutableStateOf(sshPass) }
+    var needSshPassInput by remember { mutableStateOf(false) }
+    var sshPassVisible by remember { mutableStateOf(false) }
+
     var busy by remember { mutableStateOf(false) }
     var log by remember { mutableStateOf(listOf<String>()) }
     var errMsg by remember { mutableStateOf("") }
@@ -128,7 +132,10 @@ fun SetupBypassScreen(
                     enabled = !busy,
                     colors = CheckboxDefaults.colors(checkedColor = DeckColors.Sky)
                 )
-                Text("Изолированная сеть (отдельная политика Gor4akovNET)", color = DeckColors.Text, fontSize = 12.sp)
+                Text(
+                    "Отдельная Wi-Fi сеть «${ssid.ifBlank { "Gor4akovNET" }}» (основной Wi-Fi не меняется)",
+                    color = DeckColors.Text, fontSize = 12.sp
+                )
             }
 
             if (adguardAlready) {
@@ -141,7 +148,10 @@ fun SetupBypassScreen(
                         enabled = !busy,
                         colors = CheckboxDefaults.colors(checkedColor = DeckColors.Sky)
                     )
-                    Text("Установить AdGuard Home (DNS-фильтр :3053)", color = DeckColors.Text, fontSize = 12.sp)
+                    Text(
+                        "Установить AdGuard Home (блокировщик рекламы, панель :3000, DNS :53)",
+                        color = DeckColors.Text, fontSize = 12.sp
+                    )
                 }
             }
 
@@ -152,7 +162,28 @@ fun SetupBypassScreen(
                     enabled = !busy,
                     colors = CheckboxDefaults.colors(checkedColor = DeckColors.Sky)
                 )
-                Text("Enable Warp (z2k-warpd)", color = DeckColors.Text, fontSize = 12.sp)
+                Text("Включить WARP (доп. туннель для сайтов)", color = DeckColors.Text, fontSize = 12.sp)
+            }
+
+            if (needSshPassInput) {
+                OutlinedTextField(
+                    value = curSshPass,
+                    onValueChange = { curSshPass = it },
+                    label = { Text("Пароль root от SSH :222") },
+                    placeholder = { Text("keenetic") },
+                    singleLine = true,
+                    enabled = !busy,
+                    modifier = Modifier.fillMaxWidth(),
+                    visualTransformation = if (sshPassVisible) VisualTransformation.None else PasswordVisualTransformation(),
+                    trailingIcon = {
+                        IconButton(onClick = { sshPassVisible = !sshPassVisible }) {
+                            Icon(
+                                if (sshPassVisible) Icons.Outlined.VisibilityOff else Icons.Outlined.Visibility,
+                                null, tint = DeckColors.Muted
+                            )
+                        }
+                    }
+                )
             }
 
             Text(
@@ -212,9 +243,41 @@ fun SetupBypassScreen(
             }
         }
 
+        if (installOk) {
+            DeckCard(borderColor = DeckColors.Emerald.copy(0.6f)) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Icon(Icons.Outlined.CheckCircle, null, tint = DeckColors.Emerald, modifier = Modifier.size(20.dp))
+                    Text(
+                        if (isolated) "ГОТОВО! ПОДКЛЮЧИТЕСЬ К НОВОЙ WI-FI СЕТИ" else "УСТАНОВКА ОБХОДА ЗАВЕРШЕНА",
+                        color = DeckColors.Emerald, fontWeight = FontWeight.Bold, fontSize = 13.sp
+                    )
+                }
+                if (isolated) {
+                    Text(
+                        "1. Откройте настройки Wi-Fi на телефоне/ПК и подключитесь к сети «$ssid» (пароль: $wifiPass).\n" +
+                        "2. Обычный Wi-Fi остался без изменений, а в «$ssid» уже работает обход.",
+                        color = DeckColors.Text, fontSize = 12.sp
+                    )
+                } else {
+                    Text(
+                        "Обход настроен для основной сети. Если сайты ещё кэшируются, переподключите Wi-Fi.",
+                        color = DeckColors.Text, fontSize = 12.sp
+                    )
+                }
+                Text(
+                    "Пароль root для SSH :222 — «$curSshPass» (по умолчанию keenetic, можно сменить позже в «Сервис»).",
+                    color = DeckColors.Muted, fontSize = 10.5.sp
+                )
+            }
+        }
+
         // Кнопки
         Button(
             onClick = {
+                if (installOk) {
+                    onFinished()
+                    return@Button
+                }
                 scope.launch {
                     busy = true
                     errMsg = ""
@@ -248,7 +311,7 @@ fun SetupBypassScreen(
                     addLog("--- Выполнение (может занять 5-10 минут) ---")
                     val out = withContext(Dispatchers.IO) {
                         runCatching {
-                            Gboxcore.runRouterSSH(host, sshPort, sshUser, sshPass, script)
+                            Gboxcore.runRouterSSH(host, sshPort, sshUser, curSshPass, script)
                         }
                     }
 
@@ -262,6 +325,8 @@ fun SetupBypassScreen(
                                 addLog("✗ УСТАНОВКА ПРОВАЛЕНА (preflight)")
                             } else {
                                 installOk = true
+                                needSshPassInput = false
+                                prefs.sshPass = curSshPass
                                 prefs.wifiSsid = ssid
                                 prefs.wifiPass = wifiPass
                                 prefs.isolatedMode = isolated
@@ -273,15 +338,25 @@ fun SetupBypassScreen(
                                 addLog("=== УСТАНОВКА ЗАВЕРШЕНА ===")
                             }
                         },
-                        onFailure = {
-                            errMsg = "Ошибка SSH: ${it.message}"
-                            addLog("✗ SSH ошибка: ${it.message}")
+                        onFailure = { e ->
+                            val msg = e.message.orEmpty()
+                            val isAuthErr = msg.contains("auth", ignoreCase = true) ||
+                                msg.contains("password", ignoreCase = true) ||
+                                msg.contains("publickey", ignoreCase = true) ||
+                                msg.contains("authenticate", ignoreCase = true)
+                            if (isAuthErr) {
+                                needSshPassInput = true
+                                errMsg = "Неверный пароль SSH :222 (обычно «keenetic»). Введите актуальный пароль выше и нажмите кнопку ещё раз."
+                            } else {
+                                errMsg = "Ошибка SSH: $msg"
+                            }
+                            addLog("✗ SSH ошибка: $msg")
                         }
                     )
                     busy = false
                 }
             },
-            enabled = !busy && ssid.isNotBlank() && wifiPass.length >= 8,
+            enabled = !busy && (installOk || (ssid.isNotBlank() && wifiPass.length >= 8)),
             modifier = Modifier.fillMaxWidth().height(50.dp),
             shape = RoundedCornerShape(10.dp),
             colors = ButtonDefaults.buttonColors(containerColor = if (installOk) DeckColors.Emerald else DeckColors.Sky)
@@ -291,28 +366,19 @@ fun SetupBypassScreen(
                 Spacer(Modifier.width(10.dp))
             }
             Text(
-                if (installOk) "✓ Установлено — Готово →"
+                if (installOk) "✓ Готово — Перейти в программу →"
                 else if (busy) "Устанавливаю…"
                 else "🚀 Установить SSID с обходом",
                 fontSize = 14.sp, fontWeight = FontWeight.Bold
             )
         }
 
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        if (!installOk) {
             TextButton(
                 onClick = onSkip,
                 enabled = !busy,
-                modifier = Modifier.weight(1f)
+                modifier = Modifier.fillMaxWidth()
             ) { Text("Пропустить", color = DeckColors.Muted, fontSize = 12.sp) }
-
-            if (installOk) {
-                Button(
-                    onClick = onFinished,
-                    modifier = Modifier.weight(1f),
-                    shape = RoundedCornerShape(8.dp),
-                    colors = ButtonDefaults.buttonColors(containerColor = DeckColors.Emerald)
-                ) { Text("В программу →", fontSize = 13.sp, fontWeight = FontWeight.Bold) }
-            }
         }
     }
 }

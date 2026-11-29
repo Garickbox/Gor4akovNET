@@ -2,8 +2,10 @@ package ru.garickbox.gor4akovnet
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Router
 import androidx.compose.material.icons.outlined.Visibility
@@ -13,6 +15,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -45,7 +48,8 @@ fun LoginScreen(
     onSuccess: (RouterPassport, String, String, String) -> Unit,
     onSkip: (() -> Unit)? = null
 ) {
-    var host by remember { mutableStateOf(initialHost.ifBlank { "192.168.1.1" }) }
+    val ctx = LocalContext.current
+    var host by remember { mutableStateOf(initialHost.ifBlank { RciClient.detectDefaultGateway(ctx) }) }
     var user by remember { mutableStateOf(initialUser.ifBlank { "admin" }) }
     var pass by remember { mutableStateOf(initialPass) }
     var passVisible by remember { mutableStateOf(false) }
@@ -58,6 +62,7 @@ fun LoginScreen(
     Column(
         modifier = Modifier
             .fillMaxSize()
+            .verticalScroll(rememberScrollState())
             .padding(horizontal = 16.dp, vertical = 24.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
@@ -77,7 +82,7 @@ fun LoginScreen(
             }
             Column {
                 Text("Gor4akovNET", color = Color(0xFF10B981), fontWeight = FontWeight.ExtraBold, fontSize = 20.sp)
-                Text("Вход в роутер по RCI (HTTP :80)", color = Color(0xFF94A3B8), fontSize = 11.5.sp)
+                Text("Вход в роутер по локальной сети", color = Color(0xFF94A3B8), fontSize = 11.5.sp)
             }
         }
 
@@ -135,7 +140,7 @@ fun LoginScreen(
                 scope.launch {
                     busy = true
                     errMsg = ""
-                    stageMsg = "GET /auth — запрос challenge…"
+                    stageMsg = "Подключаюсь к роутеру $host…"
                     try {
                         val res = withContext(Dispatchers.IO) {
                             RciClient.probePassport(host, user, pass)
@@ -148,7 +153,9 @@ fun LoginScreen(
                                 onSuccess(passport, host, user, pass)
                             },
                             onFailure = { e ->
-                                errMsg = e.message ?: "Не удалось подключиться"
+                                val raw = e.message ?: "Не удалось подключиться"
+                                val isAuth = raw.contains("401") || raw.contains("403") || raw.contains("парол", true) || raw.contains("логин", true)
+                                errMsg = if (isAuth) raw else "$raw\nПодсказка: проверьте, что телефон подключён к Wi-Fi роутера, а VPN на телефоне выключен."
                                 stageMsg = ""
                                 busy = false
                             }
@@ -208,7 +215,7 @@ fun LoginScreen(
             }
         }
 
-        Spacer(Modifier.weight(1f))
+        Spacer(Modifier.height(4.dp))
 
         // Подсказки
         Surface(
@@ -218,11 +225,11 @@ fun LoginScreen(
             modifier = Modifier.fillMaxWidth()
         ) {
             Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Text("ℹ️ Как это работает:", color = Color(0xFF93C5FD), fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
-                Text("• APK логинится на :80 через /auth (challenge + sha256)", color = Color(0xFF94A3B8), fontSize = 10.5.sp)
-                Text("• Пароль не сохраняется, пока вы не подключитесь успешно", color = Color(0xFF94A3B8), fontSize = 10.5.sp)
-                Text("• Роутер должен быть уже настроен (задан пароль админа)", color = Color(0xFF94A3B8), fontSize = 10.5.sp)
-                Text("• После сброса прошивки сначала пройдите веб-setup http://192.168.1.1", color = Color(0xFF94A3B8), fontSize = 10.5.sp)
+                Text("ℹ️ Перед началом:", color = Color(0xFF93C5FD), fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
+                Text("• Телефон должен быть в Wi-Fi этого роутера (VPN на телефоне выключите)", color = Color(0xFF94A3B8), fontSize = 10.5.sp)
+                Text("• Пароль — от веб-панели роутера (не с наклейки Wi-Fi снизу)", color = Color(0xFF94A3B8), fontSize = 10.5.sp)
+                Text("• После сброса роутера сначала откройте http://192.168.1.1 в браузере и задайте пароль админа", color = Color(0xFF94A3B8), fontSize = 10.5.sp)
+                Text("• Пароль сохраняется в приложении только после успешного входа", color = Color(0xFF94A3B8), fontSize = 10.5.sp)
             }
         }
 

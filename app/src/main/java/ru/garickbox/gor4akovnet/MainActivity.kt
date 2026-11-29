@@ -166,6 +166,13 @@ fun Gor4akovRootApp(prefs: Prefs) {
                 prefs.rciUser = u
                 prefs.rciPass = pw
                 passport = p
+                if (prefs.entwareInstalled && !p.ssh222Open) {
+                    // После сброса роутера IP часто остаётся прежним, но Entware (:222) исчез —
+                    // возвращаем пользователя в Мастер подготовки вместо пустого основного экрана.
+                    prefs.entwareInstalled = false
+                    prefs.adguardInstalled = false
+                    prefs.wizardCompleted = false
+                }
                 appStage = if (prefs.wizardCompleted && prefs.wizardHost == h) 3 else 1
             },
             onSkip = { appStage = 3 }
