@@ -4,15 +4,8 @@ import android.content.Context
 import gboxcore.Gboxcore
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-import org.json.JSONObject
-
-data class OfflineManifestInfo(
-    val available: Boolean,
-    val z2kTag: String,
-    val adguardTag: String,
-    val archesReady: List<String>,
-    val totalMb: Float
-)
+import java.net.HttpURLConnection
+import java.net.URL
 
 object OfflineAssets {
     private fun assetExists(context: Context, path: String): Boolean =
@@ -27,38 +20,30 @@ object OfflineAssets {
         else -> null
     }
 
-    fun inspectManifest(context: Context): OfflineManifestInfo {
-        return runCatching {
-            val json = JSONObject(readAssetBytes(context, "offline/manifest.json").toString(Charsets.UTF_8))
-            val ent = json.optJSONObject("entware")
-            val z2k = json.optJSONObject("z2k")
-            val agh = json.optJSONObject("adguard")
-            val arches = mutableListOf<String>()
-            var totalBytes = 0L
-            ent?.keys()?.forEach { k ->
-                arches.add(k)
-                totalBytes += ent.optJSONObject(k)?.optLong("size", 0L) ?: 0L
+    private fun downloadBytes(urlStr: String): ByteArray {
+        var currentUrl = urlStr
+        for (hop in 0 until 5) {
+            val conn = (URL(currentUrl).openConnection() as HttpURLConnection).apply {
+                instanceFollowRedirects = true
+                connectTimeout = 10_000
+                readTimeout = 30_000
+                setRequestProperty("User-Agent", "Gor4akovNET/2.0")
             }
-            val ipks = json.optJSONObject("ipks")
-            ipks?.keys()?.forEach { k ->
-                totalBytes += ipks.optJSONObject(k)?.optLong("size", 0L) ?: 0L
+            val code = conn.responseCode
+            if (code in 300..399) {
+                val loc = conn.getHeaderField("Location")
+                conn.disconnect()
+                if (loc.isNullOrBlank()) error("HTTP $code без Location")
+                currentUrl = URL(URL(currentUrl), loc).toString()
+                continue
             }
-            totalBytes += z2k?.optLong("repo_size", 0L) ?: 0L
-            totalBytes += z2k?.optLong("zapret2_size", 0L) ?: 0L
-            val aghArches = agh?.optJSONObject("arches")
-            aghArches?.keys()?.forEach { k ->
-                totalBytes += aghArches.optJSONObject(k)?.optLong("size", 0L) ?: 0L
+            if (code !in 200..299) {
+                conn.disconnect()
+                error("HTTP $code при скачивании $currentUrl")
             }
-            OfflineManifestInfo(
-                available = arches.isNotEmpty(),
-                z2kTag = z2k?.optString("tag", "unknown") ?: "unknown",
-                adguardTag = agh?.optString("tag", "-") ?: "-",
-                archesReady = arches,
-                totalMb = totalBytes / 1024f / 1024f
-            )
-        }.getOrElse {
-            OfflineManifestInfo(false, "-", "-", emptyList(), 0f)
+            return conn.inputStream.use { it.readBytes() }.also { conn.disconnect() }
         }
+        error("Слишком много редиректов для $urlStr")
     }
 
     suspend fun uploadEntwareViaWebdavAndConfigure(
@@ -71,19 +56,26 @@ object OfflineAssets {
     ): Result<String> = withContext(Dispatchers.IO) {
         runCatching {
             val gzName = passport.entwareInstaller
-            val xzName = gzName.removeSuffix(".gz") + ".xz"
-            val resolved = resolveVariantAsset(context, "offline/entware/$xzName", "offline/entware/$gzName")
-                ?: error("Архив $gzName/.xz не найден в APK (используйте онлайн-пинок через URL).")
             if (targetMedia.freeMb in 1..15) {
                 error("Накопитель ${targetMedia.label} почти заполнен (${targetMedia.freeMb} МБ свободно, нужно минимум 16 МБ).")
             }
 
-            val rawAsset = readAssetBytes(context, resolved.first)
-            val bytes = if (resolved.second) {
-                onLog("Распаковываю ${resolved.first.substringAfterLast('/')} -> $gzName...")
-                Gboxcore.decompressXzToGz(rawAsset)
+            val xzName = gzName.removeSuffix(".gz") + ".xz"
+            val resolved = resolveVariantAsset(context, "offline/entware/$xzName", "offline/entware/$gzName")
+            val bytes = if (resolved != null) {
+                val rawAsset = readAssetBytes(context, resolved.first)
+                if (resolved.second) {
+                    onLog("Распаковываю ${resolved.first.substringAfterLast('/')} -> $gzName...")
+                    Gboxcore.decompressXzToGz(rawAsset)
+                } else {
+                    rawAsset
+                }
             } else {
-                rawAsset
+                val url = "https://bin.entware.net/${passport.entwareArch}/installer/$gzName"
+                onLog("Скачиваю $gzName с bin.entware.net...")
+                val data = downloadBytes(url)
+                onLog("Скачано ${data.size / 1024} КБ ($gzName)")
+                data
             }
 
             val session = RciSession(passport.host, user, pass)
