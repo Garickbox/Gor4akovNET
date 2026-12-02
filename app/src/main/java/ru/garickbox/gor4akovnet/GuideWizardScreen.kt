@@ -91,6 +91,8 @@ fun GuideWizardScreen(
     var errorMsg by remember { mutableStateOf("") }
     var logOut by remember { mutableStateOf("") }
     var pendingConfirm by remember { mutableStateOf<PendingConfirm?>(null) }
+    var arpDevices by remember { mutableStateOf<List<Pair<String, String>>>(emptyList()) }
+    var showArpPicker by remember { mutableStateOf(false) }
 
     fun appendLog(line: String) {
         logOut = if (logOut.isBlank()) line else "$logOut\n$line"
@@ -418,7 +420,7 @@ fun GuideWizardScreen(
                         StatusTag("ФЛЕШКА НЕ ОБНАРУЖЕНА", DeckColors.Amber)
                     } else {
                         media.forEach { m ->
-                            val ok = m.isExt4 || (m.isInternalStorage && m.freeMb >= 32)
+                            val ok = (m.isUsb && m.isExt4) || (m.isInternalStorage && (m.freeMb >= 32 || m.totalMb >= 64))
                             Surface(
                                 color = DeckColors.CardAlt,
                                 shape = RoundedCornerShape(8.dp),
@@ -433,7 +435,12 @@ fun GuideWizardScreen(
                                         Text("${m.name} (${m.label})", color = DeckColors.Text, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
                                         Text("ФС: ${m.fsType.ifBlank { "-" }} • Свободно ${m.freeMb}/${m.totalMb} МБ • UUID: ${m.uuid}", color = DeckColors.Muted, fontSize = 11.sp)
                                     }
-                                    StatusTag(if (ok) "EXT4 OK" else "НУЖЕН EXT4", if (ok) DeckColors.Emerald else DeckColors.Amber)
+                                    val badge = when {
+                                        m.isInternalStorage && !ok -> "MTD ${m.totalMb} МБ"
+                                        ok -> "EXT4 OK"
+                                        else -> "НУЖЕН EXT4"
+                                    }
+                                    StatusTag(badge, if (ok) DeckColors.Emerald else DeckColors.Amber)
                                 }
                             }
                         }
@@ -471,7 +478,7 @@ fun GuideWizardScreen(
                 val p = passport
                 val targetMedia = p?.mediaList?.firstOrNull { it.isUsb && it.isExt4 }
                     ?: p?.mediaList?.firstOrNull { it.isUsb }
-                    ?: p?.mediaList?.firstOrNull { it.isInternalStorage }
+                    ?: p?.mediaList?.firstOrNull { it.isInternalStorage && (it.freeMb >= 32 || it.totalMb >= 64) }
                 val diskId = if (targetMedia == null) "<UUID>:/" else if (targetMedia.isInternalStorage) "storage:" else "${targetMedia.uuid}:/"
                 val arch = p?.entwareArch ?: "aarch64-k3.10"
                 val inst = p?.entwareInstaller ?: "aarch64-installer.tar.gz"
@@ -512,16 +519,20 @@ fun GuideWizardScreen(
                                 errorMsg = "Флешка не найдена — проверьте Шаг 3"
                                 return@Button
                             }
-                            val warnPrefix = if (sshAlreadyUp) {
-                                "⚠️ ВНИМАНИЕ: На роутере УЖЕ запущен Entware (SSH :222 открыт)! Если вы просто проверяете приложение — нажмите «Отмена»!\n\nПовторный запуск выполнит `no opkg disk`, отключит `opkg dns-override` и перемонтирует /opt — это может уронить работающие AdGuard Home и zapret2."
-                            } else {
-                                "Создадим /install/$inst по WebDAV, выдадим права OPKG и запустим инициализацию Entware на диске $diskId."
+                            val warnPrefix = when {
+                                sshAlreadyUp ->
+                                    "⚠️ ВНИМАНИЕ: На роутере УЖЕ запущен Entware (SSH :222 открыт)! Если вы просто проверяете приложение — нажмите «Отмена»!\n\nПовторный запуск выполнит `no opkg disk`, отключит `opkg dns-override` и перемонтирует /opt — это может уронить работающие AdGuard Home и zapret2."
+                                m.isUsb && !m.isExt4 ->
+                                    "⚠️ ПРЕДУПРЕЖДЕНИЕ: Флешка сейчас в ФС '${m.fsType.ifBlank { "не ext4" }}'!\nПо инструкции Netcraze 20980 для работы прав Linux (AdGuard Home и zapret2) флешку нужно отформатировать в ext4 в меню роутера (Приложения -> USB-устройства).\n\nВсё равно продолжить загрузку /install/$inst?"
+                                else ->
+                                    "Создадим /install/$inst по WebDAV, выдадим права OPKG и запустим инициализацию Entware на диске $diskId."
                             }
+                            val needDanger = sshAlreadyUp || (m.isUsb && !m.isExt4)
                             pendingConfirm = PendingConfirm(
                                 title = if (sshAlreadyUp) "ОПАСНО: Перемонтировать Entware?" else "Загрузить /install/$inst и пнуть Entware?",
                                 message = warnPrefix,
                                 detail = "Роутер: $host\nДиск: $diskId (${m.fsType.ifBlank { "storage" }}, свободно ${m.freeMb} МБ)\nАрхив: $inst",
-                                isDanger = sshAlreadyUp,
+                                isDanger = needDanger,
                                 confirmLabel = if (sshAlreadyUp) "Да, рискнуть и перезапустить" else "Загрузить и пнуть"
                             ) {
                                 scope.launch {
@@ -819,12 +830,12 @@ fun GuideWizardScreen(
                 val wpPort = wpPortStr.toIntOrNull() ?: 8088
                 val aghPort = aghPortStr.toIntOrNull() ?: 3000
                 val ngPort = nginxPortStr.toIntOrNull() ?: 11111
-                val previewCmd = "Z2K_AUTO_UPDATE=1 sh /opt/tmp/z2k.sh install && webpanel/install.sh --port $wpPort --bind $host"
+                val previewCmd = "Z2K_AUTO_UPDATE=1 sh /opt/tmp/z2k.sh install non-interactive && lighttpd.conf :$wpPort"
 
                 DeckCard(borderColor = DeckColors.Emerald.copy(0.45f)) {
                     Text("Шаг 5. Запрет + программы и порты", color = DeckColors.Text, fontWeight = FontWeight.Bold, fontSize = 16.sp)
                     Text(
-                        "Ставим z2k (nfqws2) + WebPanel + WARP + AdGuard Home (с авто-откатом DNS при сбое) + nginx + KeenDNS + фикс. IP для телефона.",
+                        "Ставим z2k (nfqws2) + WebPanel + WARP + AdGuard Home (bootstrap_dns + авто-откат DNS) + nginx (nginx -t) + KeenDNS + фикс. IP для телефона.",
                         color = DeckColors.Muted,
                         fontSize = 12.5.sp
                     )
@@ -876,6 +887,26 @@ fun GuideWizardScreen(
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth()
                     )
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        AssistChip(
+                            onClick = {
+                                scope.launch {
+                                    busy = true
+                                    errorMsg = ""
+                                    val res = RciClient.fetchArpDevices(host, rciUser, rciPass)
+                                    res.onSuccess { list ->
+                                        if (list.isEmpty()) errorMsg = "Список ARP роутера пуст"
+                                        else {
+                                            arpDevices = list
+                                            showArpPicker = true
+                                        }
+                                    }.onFailure { errorMsg = it.message ?: "Не удалось прочитать ARP (нужен RCI пароль на Шаге 1)" }
+                                    busy = false
+                                }
+                            },
+                            label = { Text("Выбрать MAC из сети (RCI)") }
+                        )
+                    }
 
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
                         Text("AdGuard Home (:$aghPort + DNS :53 + HaGeZi PRO)", color = DeckColors.Text, fontSize = 12.5.sp, modifier = Modifier.weight(1f))
@@ -1277,6 +1308,43 @@ fun GuideWizardScreen(
                     shape = RoundedCornerShape(8.dp)
                 ) {
                     Text(req.confirmLabel, color = DeckColors.Bg, fontWeight = FontWeight.Bold)
+                }
+            }
+        )
+    }
+
+    if (showArpPicker) {
+        AlertDialog(
+            onDismissRequest = { showArpPicker = false },
+            containerColor = DeckColors.Card,
+            title = { Text("Устройства в сети (ARP)", color = DeckColors.Text, fontSize = 16.sp, fontWeight = FontWeight.Bold) },
+            text = {
+                Column(
+                    modifier = Modifier.heightIn(max = 360.dp).verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    arpDevices.forEach { (mac, desc) ->
+                        Surface(
+                            onClick = {
+                                deviceMac = mac
+                                showArpPicker = false
+                                statusMsg = "Выбран MAC: $mac"
+                            },
+                            color = DeckColors.CardAlt,
+                            shape = RoundedCornerShape(8.dp),
+                            border = BorderStroke(1.dp, DeckColors.Border)
+                        ) {
+                            Column(modifier = Modifier.fillMaxWidth().padding(10.dp)) {
+                                Text(mac, color = DeckColors.Emerald, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold, fontSize = 12.5.sp)
+                                Text(desc, color = DeckColors.Muted, fontSize = 11.5.sp)
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showArpPicker = false }) {
+                    Text("Закрыть", color = DeckColors.Sky)
                 }
             }
         )

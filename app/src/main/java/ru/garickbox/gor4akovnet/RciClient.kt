@@ -221,11 +221,16 @@ object RciClient {
             val mediaRaw = mediaRes.getOrDefault("{}")
             val runCfg = runCatching { session.getRunningConfigText() }.getOrDefault("")
 
-            val model = verJson.optString("model", verJson.optString("device", "Netcraze / Keenetic"))
+            val modelFromCfg = Regex("""(?m)^!\s*\$\$\$\s*Model:\s*(.+)$""")
+                .find(runCfg)?.groupValues?.getOrNull(1)?.trim().orEmpty()
+            val model = verJson.optString("model", "").ifBlank {
+                verJson.optString("device", "").ifBlank { modelFromCfg }
+            }.ifBlank { "Netcraze / Keenetic" }
             val hwId = verJson.optString("hw_id", "")
             val archRaw = verJson.optString("arch", "")
             val ndmObj = verJson.optJSONObject("ndm")
-            val ndmTitle = ndmObj?.optString("title", "") ?: verJson.optString("title", "")
+            val ndmTitle = ndmObj?.optString("title", "")?.ifBlank { verJson.optString("title", "") }
+                ?: verJson.optString("title", "")
 
             val verMatch = listOf(
                 verJson.optString("release", ""),
@@ -238,7 +243,12 @@ object RciClient {
 
             val (entwareArch, entwareInstaller) = CompatibilityMatrix.resolveArch(hwId, model, archRaw)
 
-            val ramBytes = sysJson?.optLong("memtotal", 0L) ?: 0L
+            var ramBytes = sysJson?.optLong("memtotal", 0L) ?: 0L
+            if (ramBytes <= 0L) {
+                val memStr = sysJson?.optString("memory", "") ?: ""
+                val tot = memStr.substringAfter("/", "").trim().toLongOrNull() ?: 0L
+                ramBytes = if (tot in 1L..20_000_000L) tot * 1024L else tot
+            }
             val ramMb = if (ramBytes > 1_000_000L) (ramBytes / 1024L / 1024L).toInt() else (ramBytes / 1024L).toInt()
             val cpuCount = sysJson?.optInt("cpucount", 0) ?: 0
             val uptimeSec = sysJson?.optLong("uptime", 0L) ?: 0L
@@ -266,11 +276,18 @@ object RciClient {
                 ?: if (webdavEnabled5) 80 else if (runCfg.contains("webdav enable")) 8080 else 0
 
             val ssh222 = Gboxcore.probeTCP(host, 222, 1000)
-            if (comps.none { it.contains("opkg") } || comps.none { it.contains("netfilter") }) {
-                val compListRaw = runCatching { session.request("/rci/components/list") }.getOrDefault("")
-                if (compListRaw.contains("opkg", ignoreCase = true)) comps.add("opkg")
-                if (compListRaw.contains("netfilter", ignoreCase = true)) comps.add("opkg-kmod-netfilter")
-                if (compListRaw.contains("ext", ignoreCase = true)) comps.add("ext")
+            if (comps.none { it.contains("opkg") } || comps.none { it.contains("netfilter") } || comps.none { it.contains("webdav") }) {
+                val compListRaw = buildString {
+                    append(runCatching { session.request("/rci/components/list") }.getOrDefault(""))
+                    append('\n')
+                    append(runCatching { session.parseCli(listOf("components list")) }.getOrDefault(""))
+                }
+                if (compListRaw.contains("opkg", ignoreCase = true) || runCfg.contains("opkg ")) comps.add("opkg")
+                if (compListRaw.contains("netfilter", ignoreCase = true) || compListRaw.contains("kmod-netfilter", ignoreCase = true)) comps.add("opkg-kmod-netfilter")
+                if (compListRaw.contains("\"ext\"", ignoreCase = true) || compListRaw.contains("ext4", ignoreCase = true)) comps.add("ext")
+                if (compListRaw.contains("webdav", ignoreCase = true) || runCfg.contains("ip http webdav") || runCfg.contains("webdav")) comps.add("webdav")
+                if (compListRaw.contains("\"cifs\"", ignoreCase = true) || runCfg.contains("service cifs")) comps.add("smb")
+                if (compListRaw.contains("\"ssh\"", ignoreCase = true) || runCfg.contains("service ssh") || runCfg.contains("ip ssh")) comps.add("ssh")
             }
             if (ssh222) {
                 if (comps.none { it.contains("opkg") }) comps.add("opkg")
@@ -346,6 +363,7 @@ object RciClient {
                 val total = p.optLong("total", 0L) / 1024L / 1024L
                 val free = p.optLong("free", 0L) / 1024L / 1024L
                 val label = p.optString("label", p.optString("name", uuidKey)).ifBlank { devName }
+                val internalUsable = isStorage && (fs.equals("ext4", ignoreCase = true) || fs.equals("ubifs", ignoreCase = true) || (fs.isBlank() && (free >= 32 || total >= 64)))
                 result.add(
                     StorageMedia(
                         name = devName,
@@ -355,7 +373,7 @@ object RciClient {
                         totalMb = total,
                         freeMb = free,
                         isUsb = !isStorage,
-                        isExt4 = fs.equals("ext4", ignoreCase = true) || (isStorage && fs.isBlank()),
+                        isExt4 = fs.equals("ext4", ignoreCase = true) || internalUsable,
                         isInternalStorage = isStorage
                     )
                 )
@@ -465,6 +483,59 @@ object RciClient {
             runCatching { s.parseCli(listOf("system configuration save"), readTimeoutMs = 10000) }
             runCatching { s.parseCli(listOf("system reboot"), readTimeoutMs = 5000) }
             "Команда перезагрузки отправлена роутеру! Подождите 1–2 минуты."
+        }
+    }
+
+    suspend fun fetchArpDevices(host: String, user: String, pass: String): Result<List<Pair<String, String>>> = withContext(Dispatchers.IO) {
+        runCatching {
+            val s = RciSession(host, user, pass)
+            s.ensureAuth()
+            val nameByMac = mutableMapOf<String, String>()
+            val ipByMac = mutableMapOf<String, String>()
+            val hsRaw = runCatching { s.request("/rci/show/ip/hotspot") }.getOrDefault("").trim()
+            if (hsRaw.startsWith("{")) {
+                val hsArr = runCatching { JSONObject(hsRaw).optJSONArray("host") }.getOrNull()
+                if (hsArr != null) {
+                    for (i in 0 until hsArr.length()) {
+                        val h = hsArr.optJSONObject(i) ?: continue
+                        val mac = h.optString("mac", "").trim().lowercase()
+                        val ip = h.optString("ip", "").trim()
+                        val nm = h.optString("name", h.optString("hostname", "")).trim()
+                        if (mac.contains(":")) {
+                            if (nm.isNotBlank()) nameByMac[mac] = nm
+                            if (ip.isNotBlank()) ipByMac[mac] = ip
+                        }
+                    }
+                }
+            }
+
+            val raw = s.request("/rci/show/ip/arp").trim()
+            val list = mutableListOf<Pair<String, String>>()
+            val seen = mutableSetOf<String>()
+            fun addEntry(macRaw: String, ipRaw: String, nmRaw: String) {
+                val mac = macRaw.trim().lowercase()
+                if (!mac.contains(":") || !seen.add(mac)) return
+                val ip = ipRaw.trim().ifBlank { ipByMac[mac].orEmpty() }
+                val nm = nmRaw.trim().ifBlank { nameByMac[mac].orEmpty() }
+                if (ip.isBlank() && nm.isBlank()) return
+                list.add(mac to listOfNotNull(ip.ifBlank { null }, nm.ifBlank { null }).joinToString(" • "))
+            }
+
+            if (raw.startsWith("[")) {
+                val arr = JSONArray(raw)
+                for (i in 0 until arr.length()) {
+                    val o = arr.optJSONObject(i) ?: continue
+                    addEntry(o.optString("mac", ""), o.optString("ip", ""), o.optString("name", o.optString("hostname", "")))
+                }
+            } else if (raw.startsWith("{")) {
+                val root = JSONObject(raw)
+                root.keys().forEach { k ->
+                    val o = root.optJSONObject(k) ?: return@forEach
+                    addEntry(o.optString("mac", k), o.optString("ip", ""), o.optString("name", o.optString("hostname", "")))
+                }
+            }
+            ipByMac.forEach { (mac, ip) -> addEntry(mac, ip, "") }
+            list
         }
     }
 

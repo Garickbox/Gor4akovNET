@@ -63,15 +63,23 @@ object GboxScripts {
 
             echo "=== [1/6] Базовые пакеты Entware ==="
             opkg update || true
-            opkg install curl ca-certificates ca-bundle tar gzip iptables libmnl libnetfilter-queue libnfnetlink libcap lighttpd lighttpd-mod-cgi nginx || true
+            opkg install curl ca-certificates ca-bundle tar gzip unzip flock coreutils-sort ipset iptables xtables-addons_legacy libmnl libnetfilter-queue libnfnetlink libcap openssl-util lighttpd lighttpd-mod-cgi nginx || true
 
             echo "=== [2/6] Установка zapret2 (z2k-enhanced) ==="
             Z2K_SH="/opt/tmp/z2k.sh"
-            curl -fsSL -o "${'$'}Z2K_SH" "https://raw.githubusercontent.com/necronicle/z2k/z2k-enhanced/z2k.sh" || \
+            curl --resolve raw.githubusercontent.com:443:85.192.60.175 -fsSL -o "${'$'}Z2K_SH" "https://raw.githubusercontent.com/necronicle/z2k/z2k-enhanced/z2k.sh" || \
+              curl -fsSL -o "${'$'}Z2K_SH" "https://raw.githubusercontent.com/necronicle/z2k/z2k-enhanced/z2k.sh" || \
               curl -fsSL -o "${'$'}Z2K_SH" "https://raw.githubusercontent.com/z2k-enhanced/z2k-enhanced/main/z2k.sh" || true
             if [ -s "${'$'}Z2K_SH" ]; then
-              Z2K_AUTO_UPDATE=1 sh "${'$'}Z2K_SH" install </dev/null >/opt/var/log/z2k-install.log 2>&1 || true
-              echo "[OK] zapret2 (z2k) установлен"
+              Z2K_AUTO_UPDATE=1 sh "${'$'}Z2K_SH" install non-interactive </dev/null >/opt/var/log/z2k-install.log 2>&1 || true
+              if [ ! -d /opt/zapret2 ]; then
+                Z2K_AUTO_UPDATE=1 sh "${'$'}Z2K_SH" install </dev/null >>/opt/var/log/z2k-install.log 2>&1 || true
+              fi
+              if [ -d /opt/zapret2 ]; then
+                echo "[OK] zapret2 (z2k) установлен"
+              else
+                echo "[WARN] z2k.sh завершился без /opt/zapret2 (смотрите /opt/var/log/z2k-install.log)"
+              fi
             else
               echo "[WARN] Не удалось скачать z2k.sh"
             fi
@@ -90,11 +98,18 @@ object GboxScripts {
               tar -xzf "${'$'}Z2K_TGZ" -C /opt/tmp/z2k-wp
               WP_INST=${'$'}(find /opt/tmp/z2k-wp -path "*/webpanel/install.sh" | head -n1)
               if [ -n "${'$'}WP_INST" ]; then
-                sh "${'$'}WP_INST" --port "${'$'}WP_PORT" --bind "${'$'}ROUTER_IP" </dev/null
-                echo "[OK] Веб-панель z2k запущена на :${'$'}WP_PORT"
+                sh "${'$'}WP_INST" --port "${'$'}WP_PORT" --bind "${'$'}ROUTER_IP" </dev/null || true
               fi
             else
               echo "[WARN] Архив z2k webpanel не скачался"
+            fi
+            if [ -f /opt/zapret2/webpanel/lighttpd.conf ]; then
+              sed -i -E "s/server\.port[[:space:]]*=.*/server.port = ${'$'}WP_PORT/" /opt/zapret2/webpanel/lighttpd.conf 2>/dev/null || true
+              sed -i -E "s/server\.bind[[:space:]]*=.*/server.bind = \"${'$'}ROUTER_IP\"/" /opt/zapret2/webpanel/lighttpd.conf 2>/dev/null || true
+              [ -x /opt/etc/init.d/S96z2k-webpanel ] && /opt/etc/init.d/S96z2k-webpanel restart </dev/null >/dev/null 2>&1 || true
+              echo "[OK] Веб-панель z2k настроена на ${'$'}ROUTER_IP:${'$'}WP_PORT"
+            else
+              echo "[WARN] /opt/zapret2/webpanel/lighttpd.conf не найден"
             fi
 
             if [ "$aghFlag" = "1" ]; then
@@ -107,7 +122,8 @@ object GboxScripts {
                   mips*el*|mipsel*) AGH_PKG="AdGuardHome_linux_mipsle_softfloat.tar.gz" ;;
                   mips*) AGH_PKG="AdGuardHome_linux_mips_softfloat.tar.gz" ;;
                 esac
-                if curl -fsSL -o /opt/tmp/agh.tar.gz "https://static.adtidy.org/adguardhome/release/${'$'}AGH_PKG"; then
+                if curl -fsSL -o /opt/tmp/agh.tar.gz "https://static.adtidy.org/adguardhome/release/${'$'}AGH_PKG" || \
+                   curl -fsSL -o /opt/tmp/agh.tar.gz "https://github.com/AdguardTeam/AdGuardHome/releases/latest/download/${'$'}AGH_PKG"; then
                   tar -xzf /opt/tmp/agh.tar.gz -C /opt/tmp
                   cp -f /opt/tmp/AdGuardHome/AdGuardHome /opt/AdGuardHome/AdGuardHome
                   chmod 755 /opt/AdGuardHome/AdGuardHome
@@ -115,6 +131,8 @@ object GboxScripts {
               fi
 
               if [ -x /opt/AdGuardHome/AdGuardHome ]; then
+                [ -x /opt/etc/init.d/S99adguardhome ] && /opt/etc/init.d/S99adguardhome stop >/dev/null 2>&1 || true
+                killall AdGuardHome 2>/dev/null || true
                 cat > /opt/etc/init.d/S99AdGuardHome << 'AGH_INIT'
 #!/bin/sh
 BIN="/opt/AdGuardHome/AdGuardHome"
@@ -154,6 +172,9 @@ dns:
   bind_hosts:
     - 0.0.0.0
   port: 53
+  bootstrap_dns:
+    - 1.1.1.1
+    - 77.88.8.8
   upstream_dns:
     - https://dns.adguard-dns.com/dns-query
     - https://cloudflare-dns.com/dns-query
@@ -170,16 +191,22 @@ AGH_CFG
                 LD_LIBRARY_PATH= /bin/ndmc -c "opkg dns-override" >/dev/null 2>&1 || true
                 sleep 2
                 /opt/etc/init.d/S99AdGuardHome restart
-                sleep 3
+                i=0
+                while [ "${'$'}i" -lt 8 ]; do
+                  netstat -lnt 2>/dev/null | grep -q ":${'$'}AGH_PORT " && break
+                  sleep 1
+                  i=${'$'}((i + 1))
+                done
 
-                if curl -fsS --max-time 6 https://ya.ru >/dev/null 2>&1; then
-                  echo "[OK] AdGuard Home запущен и интернет работает!"
+                if nslookup ya.ru 127.0.0.1 >/dev/null 2>&1 && (curl -fsS --max-time 6 http://connectivitycheck.gstatic.com/generate_204 >/dev/null 2>&1 || curl -fsS --max-time 6 https://ya.ru >/dev/null 2>&1 || curl -fsS -k --max-time 6 https://ya.ru >/dev/null 2>&1); then
+                  echo "[OK] AdGuard Home запущен и DNS/интернет работают!"
                   curl -fsS -X POST "http://127.0.0.1:${'$'}AGH_PORT/control/filtering/add_url" -H "Content-Type: application/json" -d '{"name":"HaGeZi Multi PRO","url":"https://cdn.jsdelivr.net/gh/hagezi/dns-blocklists@latest/adblock/pro.txt","whitelist":false}' >/dev/null 2>&1 || true
                   curl -fsS -X POST "http://127.0.0.1:${'$'}AGH_PORT/control/filtering/add_url" -H "Content-Type: application/json" -d '{"name":"AdGuard Russian Filter","url":"https://adguardteam.github.io/HostlistsRegistry/assets/filter_1.txt","whitelist":false}' >/dev/null 2>&1 || true
                 else
-                  echo "[WARN] ya.ru не открылся — авто-откат DNS на роутер!"
+                  echo "[WARN] DNS/интернет не ответили после opkg dns-override — авто-откат DNS на роутер!"
                   /opt/etc/init.d/S99AdGuardHome stop >/dev/null 2>&1 || true
                   LD_LIBRARY_PATH= /bin/ndmc -c "no opkg dns-override" >/dev/null 2>&1 || true
+                  LD_LIBRARY_PATH= /bin/ndmc -c "system configuration save" >/dev/null 2>&1 || true
                 fi
               else
                 echo "[WARN] AdGuardHome не скачался"
@@ -195,10 +222,14 @@ AGH_CFG
                 mkdir -p "${'$'}DOCROOT"
                 [ -f "${'$'}DOCROOT/index.html" ] || echo "<h1>Gor4akov Site OK</h1>" > "${'$'}DOCROOT/index.html"
               fi
+              if [ "${'$'}NGINX_PORT" != "80" ] && [ -f /opt/etc/nginx/nginx.conf ]; then
+                [ -f /opt/etc/nginx/nginx.conf.orig ] || cp /opt/etc/nginx/nginx.conf /opt/etc/nginx/nginx.conf.orig
+                sed -i -E 's/^([[:space:]]*listen[[:space:]]+(\[::\]:)?80)([[:space:];]|$)/# \1\3/' /opt/etc/nginx/nginx.conf 2>/dev/null || true
+              fi
               for f in /opt/etc/nginx/conf.d/*.conf; do
                 [ -f "${'$'}f" ] || continue
                 [ "${'$'}(basename "${'$'}f")" = "gor4akov.conf" ] && continue
-                grep -qE "listen[[:space:]]+80\b" "${'$'}f" && mv "${'$'}f" "${'$'}f.disabled"
+                grep -qE "listen[[:space:]]+(\[::\]:)?80([[:space:];]|$)" "${'$'}f" && mv "${'$'}f" "${'$'}f.disabled"
               done
               mkdir -p /opt/etc/nginx/conf.d
               cat > /opt/etc/nginx/conf.d/gor4akov.conf << NGINX_CFG
@@ -212,14 +243,21 @@ server {
     }
 }
 NGINX_CFG
-              /opt/etc/init.d/S80nginx restart </dev/null >/dev/null 2>&1 || true
+              if nginx -t >/dev/null 2>&1; then
+                /opt/etc/init.d/S80nginx restart </dev/null >/dev/null 2>&1 || true
+                echo "[OK] nginx :${'$'}NGINX_PORT запущен (nginx -t OK)"
+              else
+                echo "[WARN] Ошибка конфига nginx -t:"
+                nginx -t 2>&1 || true
+              fi
 
               LD_LIBRARY_PATH= /bin/ndmc -c "ip http proxy ${'$'}PROXY_NAME" >/dev/null 2>&1 || true
               LD_LIBRARY_PATH= /bin/ndmc -c "ip http proxy ${'$'}PROXY_NAME upstream http ${'$'}ROUTER_IP ${'$'}NGINX_PORT" >/dev/null 2>&1 || true
               LD_LIBRARY_PATH= /bin/ndmc -c "ip http proxy ${'$'}PROXY_NAME domain ndns" >/dev/null 2>&1 || true
               LD_LIBRARY_PATH= /bin/ndmc -c "ip http proxy ${'$'}PROXY_NAME ssl redirect" >/dev/null 2>&1 || true
               LD_LIBRARY_PATH= /bin/ndmc -c "ip http proxy ${'$'}PROXY_NAME security-level public" >/dev/null 2>&1 || true
-              echo "[OK] nginx :${'$'}NGINX_PORT и KeenDNS (${'$'}PROXY_NAME) настроены"
+              LD_LIBRARY_PATH= /bin/ndmc -c "ip http proxy ${'$'}PROXY_NAME enable" >/dev/null 2>&1 || true
+              echo "[OK] KeenDNS (${'$'}PROXY_NAME) -> ${'$'}ROUTER_IP:${'$'}NGINX_PORT включён"
             fi
 
             if [ -n "${'$'}DEV_MAC" ] && [ -n "${'$'}DEV_IP" ]; then
@@ -261,7 +299,9 @@ NGINX_CFG
             CFG=${'$'}(LD_LIBRARY_PATH= /bin/ndmc -c "show running-config" 2>/dev/null)
             BR=${'$'}(printf '%s\n' "${'$'}CFG" | awk -v o="${'$'}OLD_IP" '/^interface /{cur=${'$'}2} /^[ \t]+ip address / && ${'$'}3==o{print cur; exit}')
             [ -n "${'$'}BR" ] || BR="Bridge0"
-            POOL=${'$'}(printf '%s\n' "${'$'}CFG" | awk -v br="${'$'}BR" '/^ip dhcp pool /{cur=${'$'}4} /^[ \t]+bind / && ${'$'}2==br{print cur; exit}')
+            SEG=${'$'}(printf '%s\n' "${'$'}CFG" | awk -v br="${'$'}BR" '/^interface /{inbr=(${'$'}2==br)} inbr && /^[ \t]+(name|description) /{print ${'$'}2; exit}')
+            [ -n "${'$'}SEG" ] || SEG="Home"
+            POOL=${'$'}(printf '%s\n' "${'$'}CFG" | awk -v br="${'$'}BR" -v seg="${'$'}SEG" '/^ip dhcp pool /{cur=${'$'}4} /^[ \t]+bind / && (${'$'}2==br || ${'$'}2==seg){print cur; exit}')
             [ -n "${'$'}POOL" ] || POOL="_WEBADMIN"
 
             if [ -f /opt/zapret2/webpanel/lighttpd.conf ]; then
@@ -276,14 +316,19 @@ NGINX_CFG
               LD_LIBRARY_PATH= /bin/ndmc -c "ip dhcp host ${'$'}DEV_MAC ${'$'}DEV_IP" >/dev/null 2>&1 || true
             fi
 
+            HAS_DEF_GW=${'$'}(printf '%s\n' "${'$'}CFG" | awk -v p="${'$'}POOL" -v o="${'$'}OLD_IP" '/^ip dhcp pool /{inp=(${'$'}4==p)} inp && /^[ \t]+default-router / && ${'$'}2==o{print "1"; exit}')
+            HAS_POOL_DNS=${'$'}(printf '%s\n' "${'$'}CFG" | awk -v p="${'$'}POOL" -v o="${'$'}OLD_IP" '/^ip dhcp pool /{inp=(${'$'}4==p)} inp && /^[ \t]+dns-server / && ${'$'}2==o{print "1"; exit}')
+
             (
               sleep 1
               LD_LIBRARY_PATH= /bin/ndmc -c "ip dhcp pool ${'$'}POOL range ${'$'}{PREFIX}.33 ${'$'}{PREFIX}.254" >/dev/null 2>&1 || true
+              [ -n "${'$'}HAS_DEF_GW" ] && LD_LIBRARY_PATH= /bin/ndmc -c "ip dhcp pool ${'$'}POOL default-router ${'$'}NEW_IP" >/dev/null 2>&1 || true
+              [ -n "${'$'}HAS_POOL_DNS" ] && LD_LIBRARY_PATH= /bin/ndmc -c "ip dhcp pool ${'$'}POOL dns-server ${'$'}NEW_IP" >/dev/null 2>&1 || true
               LD_LIBRARY_PATH= /bin/ndmc -c "interface ${'$'}BR ip address ${'$'}NEW_IP 255.255.255.0" >/dev/null 2>&1 || true
               LD_LIBRARY_PATH= /bin/ndmc -c "system configuration save" >/dev/null 2>&1 || true
             ) </dev/null >/dev/null 2>&1 &
 
-            echo "SWITCH_SCHEDULED|BR=${'$'}BR|POOL=${'$'}POOL|NEW_IP=${'$'}NEW_IP"
+            echo "SWITCH_SCHEDULED|BR=${'$'}BR|SEG=${'$'}SEG|POOL=${'$'}POOL|NEW_IP=${'$'}NEW_IP"
         """.trimIndent()
     }
 
@@ -329,7 +374,8 @@ NGINX_CFG
         z2k_inst=0; [ -d /opt/zapret2 ] && z2k_inst=1
         ps_w=${'$'}(ps w 2>/dev/null || ps 2>/dev/null)
         ns_l=${'$'}(netstat -lnt 2>/dev/null)
-        nfq=0; echo "${'$'}ps_w" | grep -q '[n]fqws2' && nfq=1
+        nfq_cnt=${'$'}(echo "${'$'}ps_w" | grep -c '[n]fqws2' | head -n1 | tr -dc '0-9'); [ -z "${'$'}nfq_cnt" ] && nfq_cnt=0
+        nfq=0; [ "${'$'}nfq_cnt" -gt 0 ] 2>/dev/null && nfq=1
         z2k_mode=${'$'}(awk -F= '/^MODE=|^Z2K_PRESET=/{v=${'$'}2} END{gsub(/["'"'"']/,"",v); print (v==""?"auto":v)}' /opt/zapret2/config 2>/dev/null)
         ipt_cnt=${'$'}(iptables -t mangle -S 2>/dev/null | grep -c NFQUEUE | head -n1 | tr -dc '0-9'); [ -z "${'$'}ipt_cnt" ] && ipt_cnt=0
         wp_run=0; echo "${'$'}ns_l" | grep -q ":$webpanelPort " && wp_run=1
@@ -342,7 +388,7 @@ NGINX_CFG
         tg_run=0; echo "${'$'}ps_w" | grep -q '[t]g-mtproxy-client' && tg_run=1
         ng_run=0; { echo "${'$'}ns_l" | grep -q ":$nginxPort " || echo "${'$'}ps_w" | grep -q '[n]ginx'; } && ng_run=1
         db_run=0; echo "${'$'}ps_w" | grep -q '[d]ropbear' && db_run=1
-        echo "SVC|${'$'}ent|${'$'}z2k_inst|${'$'}nfq|${'$'}z2k_mode|${'$'}nfq|${'$'}ipt_cnt|${'$'}wp_run|${'$'}agh_inst|${'$'}agh_run|${'$'}dns_ov|${'$'}warp_inst|${'$'}warp_run|${'$'}tg_run|${'$'}ng_run|${'$'}db_run"
+        echo "SVC|${'$'}ent|${'$'}z2k_inst|${'$'}nfq|${'$'}z2k_mode|${'$'}nfq_cnt|${'$'}ipt_cnt|${'$'}wp_run|${'$'}agh_inst|${'$'}agh_run|${'$'}dns_ov|${'$'}warp_inst|${'$'}warp_run|${'$'}tg_run|${'$'}ng_run|${'$'}db_run"
     """.trimIndent()
 
     val CLIENTS_SCRIPT = """
