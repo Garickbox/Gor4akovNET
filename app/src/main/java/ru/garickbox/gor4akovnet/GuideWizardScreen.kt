@@ -31,6 +31,21 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
+private data class PendingConfirm(
+    val title: String,
+    val message: String,
+    val detail: String = "",
+    val isDanger: Boolean = false,
+    val confirmLabel: String = "Подтвердить и выполнить",
+    val onConfirm: () -> Unit
+)
+
+private fun isValidIpv4(ip: String): Boolean {
+    val parts = ip.trim().split(".")
+    if (parts.size != 4) return false
+    return parts.all { p -> p.toIntOrNull()?.let { it in 0..255 } == true }
+}
+
 @Composable
 fun GuideWizardScreen(
     prefs: Prefs,
@@ -75,6 +90,7 @@ fun GuideWizardScreen(
     var statusMsg by remember { mutableStateOf("") }
     var errorMsg by remember { mutableStateOf("") }
     var logOut by remember { mutableStateOf("") }
+    var pendingConfirm by remember { mutableStateOf<PendingConfirm?>(null) }
 
     fun appendLog(line: String) {
         logOut = if (logOut.isBlank()) line else "$logOut\n$line"
@@ -255,6 +271,28 @@ fun GuideWizardScreen(
 
                     if (passport != null) {
                         StatusTag("${passport.model} • ${passport.ndmsTitle} • ${passport.entwareArch}", DeckColors.Emerald)
+                        if (passport.ssh222Open || passport.webpanel8088Open || passport.agh3000Open) {
+                            Surface(
+                                color = DeckColors.Sky.copy(0.12f),
+                                shape = RoundedCornerShape(8.dp),
+                                border = BorderStroke(1.dp, DeckColors.Sky.copy(0.5f))
+                            ) {
+                                Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    Text(
+                                        "Система уже настроена (SSH :222 / службы активны). Для безопасного просмотра без изменений перейдите в «Монитор» — любые изменения в мастере защищены подтверждением.",
+                                        color = DeckColors.Sky,
+                                        fontSize = 12.sp
+                                    )
+                                    OutlinedButton(
+                                        onClick = onOpenMonitor,
+                                        modifier = Modifier.fillMaxWidth(),
+                                        shape = RoundedCornerShape(8.dp)
+                                    ) {
+                                        Text("Открыть безопасный Монитор (Read-Only)")
+                                    }
+                                }
+                            }
+                        }
                         Button(
                             onClick = { setStep(1) },
                             modifier = Modifier.fillMaxWidth(),
@@ -320,13 +358,21 @@ fun GuideWizardScreen(
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         OutlinedButton(
                             onClick = {
-                                scope.launch {
-                                    busy = true
-                                    errorMsg = ""
-                                    val res = RciClient.enableWebdavAndSsh(host, rciUser, rciPass)
-                                    res.onSuccess { statusMsg = it; probeRouter(false) }
-                                        .onFailure { errorMsg = it.message ?: "Ошибка RCI" }
-                                    busy = false
+                                pendingConfirm = PendingConfirm(
+                                    title = "Включить WebDAV и SMB по RCI?",
+                                    message = "Роутер изменит настройки HTTP WebDAV, откроет CIFS/SMB, выдаст пользователю '$rciUser' тег 'opt' и сохранит конфиг в память.",
+                                    detail = "Роутер: $host\nКоманды:\nuser $rciUser tag opt\nip http webdav / enable / private\nservice cifs\nsystem configuration save",
+                                    isDanger = false,
+                                    confirmLabel = "Включить и сохранить"
+                                ) {
+                                    scope.launch {
+                                        busy = true
+                                        errorMsg = ""
+                                        val res = RciClient.enableWebdavAndSsh(host, rciUser, rciPass)
+                                        res.onSuccess { statusMsg = it; probeRouter(false) }
+                                            .onFailure { errorMsg = it.message ?: "Ошибка RCI" }
+                                        busy = false
+                                    }
                                 }
                             },
                             enabled = !busy,
@@ -455,6 +501,7 @@ fun GuideWizardScreen(
                         StatusTag("ОЖИДАНИЕ SSH :222", DeckColors.Amber)
                     }
 
+                    val sshAlreadyUp = p?.ssh222Open == true
                     Button(
                         onClick = {
                             val passObj = p ?: run {
@@ -465,40 +512,53 @@ fun GuideWizardScreen(
                                 errorMsg = "Флешка не найдена — проверьте Шаг 3"
                                 return@Button
                             }
-                            scope.launch {
-                                busy = true
-                                errorMsg = ""
-                                logOut = ""
-                                val res = OfflineAssets.uploadEntwareViaWebdavAndConfigure(
-                                    context = context,
-                                    passport = passObj,
-                                    user = rciUser,
-                                    pass = rciPass,
-                                    targetMedia = m
-                                ) { msg ->
-                                    statusMsg = msg
-                                    appendLog(msg)
-                                }
-                                res.onSuccess { msg ->
-                                    statusMsg = msg
-                                    appendLog(msg)
-                                    var up = false
-                                    repeat(35) {
-                                        delay(3000)
-                                        if (withContext(Dispatchers.IO) { Gboxcore.probeTCP(host, 222, 2000) }) {
-                                            up = true
-                                            probeRouter(false)
-                                            return@repeat
+                            val warnPrefix = if (sshAlreadyUp) {
+                                "⚠️ ВНИМАНИЕ: На роутере УЖЕ запущен Entware (SSH :222 открыт)! Если вы просто проверяете приложение — нажмите «Отмена»!\n\nПовторный запуск выполнит `no opkg disk`, отключит `opkg dns-override` и перемонтирует /opt — это может уронить работающие AdGuard Home и zapret2."
+                            } else {
+                                "Создадим /install/$inst по WebDAV, выдадим права OPKG и запустим инициализацию Entware на диске $diskId."
+                            }
+                            pendingConfirm = PendingConfirm(
+                                title = if (sshAlreadyUp) "ОПАСНО: Перемонтировать Entware?" else "Загрузить /install/$inst и пнуть Entware?",
+                                message = warnPrefix,
+                                detail = "Роутер: $host\nДиск: $diskId (${m.fsType.ifBlank { "storage" }}, свободно ${m.freeMb} МБ)\nАрхив: $inst",
+                                isDanger = sshAlreadyUp,
+                                confirmLabel = if (sshAlreadyUp) "Да, рискнуть и перезапустить" else "Загрузить и пнуть"
+                            ) {
+                                scope.launch {
+                                    busy = true
+                                    errorMsg = ""
+                                    logOut = ""
+                                    val res = OfflineAssets.uploadEntwareViaWebdavAndConfigure(
+                                        context = context,
+                                        passport = passObj,
+                                        user = rciUser,
+                                        pass = rciPass,
+                                        targetMedia = m
+                                    ) { msg ->
+                                        statusMsg = msg
+                                        appendLog(msg)
+                                    }
+                                    res.onSuccess { msg ->
+                                        statusMsg = msg
+                                        appendLog(msg)
+                                        var up = false
+                                        repeat(35) {
+                                            delay(3000)
+                                            if (withContext(Dispatchers.IO) { Gboxcore.probeTCP(host, 222, 2000) }) {
+                                                up = true
+                                                probeRouter(false)
+                                                return@repeat
+                                            }
                                         }
+                                        if (!up) {
+                                            appendLog("SSH :222 не ответил за 105с — нажмите «Перезагрузить роутер» ниже.")
+                                        }
+                                    }.onFailure {
+                                        errorMsg = it.message ?: "Ошибка WebDAV"
+                                        appendLog("ERR: $errorMsg")
                                     }
-                                    if (!up) {
-                                        appendLog("SSH :222 не ответил за 105с — нажмите «Перезагрузить роутер» ниже.")
-                                    }
-                                }.onFailure {
-                                    errorMsg = it.message ?: "Ошибка WebDAV"
-                                    appendLog("ERR: $errorMsg")
+                                    busy = false
                                 }
-                                busy = false
                             }
                         },
                         enabled = !busy,
@@ -511,22 +571,38 @@ fun GuideWizardScreen(
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         OutlinedButton(
                             onClick = {
-                                scope.launch {
-                                    busy = true
-                                    errorMsg = ""
-                                    val res = RciClient.kickEntwareOnline(host, rciUser, rciPass, diskId, onlineUrl)
-                                    res.onSuccess { msg ->
-                                        statusMsg = msg
-                                        appendLog(msg)
-                                        repeat(30) {
-                                            delay(3000)
-                                            if (withContext(Dispatchers.IO) { Gboxcore.probeTCP(host, 222, 2000) }) {
-                                                probeRouter(false)
-                                                return@repeat
+                                if (p == null || diskId.startsWith("<")) {
+                                    errorMsg = "Сначала выполните «Проверить связь по RCI» на Шаге 1 и убедитесь, что USB-диск виден."
+                                    return@OutlinedButton
+                                }
+                                pendingConfirm = PendingConfirm(
+                                    title = if (sshAlreadyUp) "ОПАСНО: Переустановить Entware онлайн?" else "Запустить онлайн-установку Entware?",
+                                    message = if (sshAlreadyUp) {
+                                        "⚠️ ВНИМАНИЕ: Entware (SSH :222) уже работает! Команда `opkg disk $diskId <URL>` перезапишет /opt заново и собьёт текущую настройку!"
+                                    } else {
+                                        "Роутер сам скачает $inst с bin.entware.net, отключит opkg dns-override и установит Entware на $diskId."
+                                    },
+                                    detail = "Роутер: $host\nКоманда:\nopkg disk $diskId $onlineUrl",
+                                    isDanger = sshAlreadyUp,
+                                    confirmLabel = "Да, запустить установку"
+                                ) {
+                                    scope.launch {
+                                        busy = true
+                                        errorMsg = ""
+                                        val res = RciClient.kickEntwareOnline(host, rciUser, rciPass, diskId, onlineUrl)
+                                        res.onSuccess { msg ->
+                                            statusMsg = msg
+                                            appendLog(msg)
+                                            repeat(30) {
+                                                delay(3000)
+                                                if (withContext(Dispatchers.IO) { Gboxcore.probeTCP(host, 222, 2000) }) {
+                                                    probeRouter(false)
+                                                    return@repeat
+                                                }
                                             }
-                                        }
-                                    }.onFailure { errorMsg = it.message ?: "Ошибка RCI" }
-                                    busy = false
+                                        }.onFailure { errorMsg = it.message ?: "Ошибка RCI" }
+                                        busy = false
+                                    }
                                 }
                             },
                             enabled = !busy,
@@ -537,13 +613,29 @@ fun GuideWizardScreen(
                         }
                         OutlinedButton(
                             onClick = {
-                                scope.launch {
-                                    busy = true
-                                    errorMsg = ""
-                                    val res = RciClient.kickEntwareLocal(host, rciUser, rciPass, diskId)
-                                    res.onSuccess { statusMsg = it; appendLog(it) }
-                                        .onFailure { errorMsg = it.message ?: "Ошибка RCI" }
-                                    busy = false
+                                if (p == null || diskId.startsWith("<")) {
+                                    errorMsg = "Сначала выполните «Проверить связь по RCI» на Шаге 1."
+                                    return@OutlinedButton
+                                }
+                                pendingConfirm = PendingConfirm(
+                                    title = "Сбросить и заново привязать OPKG (reset opkg)?",
+                                    message = if (sshAlreadyUp) {
+                                        "⚠️ ОПАСНО ДЛЯ ЖИВОЙ СИСТЕМЫ! Команда выполнит `no opkg dns-override` и `no opkg disk`, что мгновенно остановит работающий Entware, AdGuard Home и zapret2!"
+                                    } else {
+                                        "Снимет и заново назначит opkg disk $diskId и initrc для повторного старта Entware."
+                                    },
+                                    detail = "Команды:\nno opkg dns-override\nno opkg disk\nopkg disk $diskId\nopkg initrc /opt/etc/init.d/rc.unslung",
+                                    isDanger = true,
+                                    confirmLabel = "Да, сбросить opkg"
+                                ) {
+                                    scope.launch {
+                                        busy = true
+                                        errorMsg = ""
+                                        val res = RciClient.kickEntwareLocal(host, rciUser, rciPass, diskId)
+                                        res.onSuccess { statusMsg = it; appendLog(it) }
+                                            .onFailure { errorMsg = it.message ?: "Ошибка RCI" }
+                                        busy = false
+                                    }
                                 }
                             },
                             enabled = !busy,
@@ -564,12 +656,20 @@ fun GuideWizardScreen(
                             )
                             OutlinedButton(
                                 onClick = {
-                                    scope.launch {
-                                        busy = true
-                                        val res = RciClient.rebootRouter(host, rciUser, rciPass)
-                                        res.onSuccess { statusMsg = it; appendLog(it) }
-                                            .onFailure { errorMsg = it.message ?: "Ошибка перезагрузки" }
-                                        busy = false
+                                    pendingConfirm = PendingConfirm(
+                                        title = "Перезагрузить роутер $host?",
+                                        message = "Интернет и Wi-Fi во всём доме пропадут на 1–2 минуты до полной загрузки роутера.",
+                                        detail = "Команда RCI: system configuration save -> system reboot",
+                                        isDanger = true,
+                                        confirmLabel = "Да, перезагрузить"
+                                    ) {
+                                        scope.launch {
+                                            busy = true
+                                            val res = RciClient.rebootRouter(host, rciUser, rciPass)
+                                            res.onSuccess { statusMsg = it; appendLog(it) }
+                                                .onFailure { errorMsg = it.message ?: "Ошибка перезагрузки" }
+                                            busy = false
+                                        }
                                     }
                                 },
                                 enabled = !busy,
@@ -671,22 +771,30 @@ fun GuideWizardScreen(
                                     errorMsg = "Сначала введите пароль RCI на Шаге 1"
                                     return@OutlinedButton
                                 }
-                                scope.launch {
-                                    busy = true
-                                    val port = sshPortStr.toIntOrNull() ?: 222
-                                    val res = withContext(Dispatchers.IO) {
-                                        runCatching {
-                                            Gboxcore.runRouterSSH(host, port, sshUser, sshPass, GboxScripts.buildChangeRootPassScript(rciPass))
+                                pendingConfirm = PendingConfirm(
+                                    title = "Сменить пароль SSH (root) на пароль RCI?",
+                                    message = "Пароль пользователя '$sshUser' на Entware SSH ($host:${sshPortStr.ifBlank { "222" }}) будет перезаписан на ваш пароль от веб-интерфейса роутера.",
+                                    detail = "Целевой SSH: $sshUser@$host:${sshPortStr.ifBlank { "222" }}",
+                                    isDanger = true,
+                                    confirmLabel = "Сменить пароль"
+                                ) {
+                                    scope.launch {
+                                        busy = true
+                                        val port = sshPortStr.toIntOrNull() ?: 222
+                                        val res = withContext(Dispatchers.IO) {
+                                            runCatching {
+                                                Gboxcore.runRouterSSH(host, port, sshUser, sshPass, GboxScripts.buildChangeRootPassScript(rciPass))
+                                            }
                                         }
+                                        res.onSuccess {
+                                            if (it.contains("PASS_OK")) {
+                                                sshPass = rciPass
+                                                prefs.sshPass = rciPass
+                                                statusMsg = "Пароль root изменён на пароль RCI!"
+                                            } else errorMsg = "Не удалось сменить пароль"
+                                        }.onFailure { errorMsg = it.message ?: "Ошибка смены пароля" }
+                                        busy = false
                                     }
-                                    res.onSuccess {
-                                        if (it.contains("PASS_OK")) {
-                                            sshPass = rciPass
-                                            prefs.sshPass = rciPass
-                                            statusMsg = "Пароль root изменён на пароль RCI!"
-                                        } else errorMsg = "Не удалось сменить пароль"
-                                    }.onFailure { errorMsg = it.message ?: "Ошибка смены пароля" }
-                                    busy = false
                                 }
                             },
                             enabled = !busy,
@@ -791,50 +899,71 @@ fun GuideWizardScreen(
                         }
                     )
 
+                    val alreadyActive = passport?.webpanel8088Open == true || passport?.agh3000Open == true
                     Button(
                         onClick = {
-                            prefs.webpanelPort = wpPort
-                            prefs.adguardPort = aghPort
-                            prefs.nginxPort = ngPort
-                            prefs.keendnsProxy = keendnsProxy
-                            prefs.deviceMac = deviceMac
-                            prefs.deviceStaticIp = deviceStaticIp
-                            prefs.optAdguard = optAdguard
-                            prefs.optWarp = optWarp
-                            prefs.optNginx = optNginx
+                            val summary = buildString {
+                                append("• SSH: $sshUser@$host:${sshPortStr.toIntOrNull() ?: 222}\n")
+                                append("• zapret2 (z2k) + WebPanel :$wpPort\n")
+                                if (optWarp) append("• Cloudflare WARP: ВКЛ\n")
+                                if (optAdguard) append("• AdGuard Home :$aghPort + DNS :53 (opkg dns-override с откатом по ya.ru)\n")
+                                if (optNginx) append("• nginx :$ngPort + KeenDNS ($keendnsProxy)\n")
+                                if (deviceMac.isNotBlank() && deviceStaticIp.isNotBlank()) append("• Статика DHCP: $deviceMac -> $deviceStaticIp")
+                            }.trimEnd()
+                            pendingConfirm = PendingConfirm(
+                                title = if (alreadyActive) "ОПАСНО: Повторно установить поверх живой системы?" else "Установить весь стек на $host?",
+                                message = if (alreadyActive) {
+                                    "⚠️ ВНИМАНИЕ: Службы (WebPanel / AdGuard) уже запущены! Повторная установка перезапишет init-скрипты, конфиг nginx, дёрнет `opkg dns-override` и перезапустит сервисы. Если вы просто проверяете интерфейс — жмите «Отмена»!"
+                                } else {
+                                    "На роутер будут установлены пакеты Entware, zapret2, WebPanel и выбранные службы. Процесс займёт 1–3 минуты."
+                                },
+                                detail = summary,
+                                isDanger = alreadyActive,
+                                confirmLabel = if (alreadyActive) "Да, переустановить" else "Да, установить всё"
+                            ) {
+                                prefs.webpanelPort = wpPort
+                                prefs.adguardPort = aghPort
+                                prefs.nginxPort = ngPort
+                                prefs.keendnsProxy = keendnsProxy
+                                prefs.deviceMac = deviceMac
+                                prefs.deviceStaticIp = deviceStaticIp
+                                prefs.optAdguard = optAdguard
+                                prefs.optWarp = optWarp
+                                prefs.optNginx = optNginx
 
-                            val port = sshPortStr.toIntOrNull() ?: 222
-                            prefs.sshPort = port
-                            prefs.sshUser = sshUser
-                            prefs.sshPass = sshPass
+                                val port = sshPortStr.toIntOrNull() ?: 222
+                                prefs.sshPort = port
+                                prefs.sshUser = sshUser
+                                prefs.sshPass = sshPass
 
-                            scope.launch {
-                                busy = true
-                                errorMsg = ""
-                                logOut = "Запуск установки программ на $host..."
-                                val script = GboxScripts.buildFullStackInstallScript(
-                                    routerIp = host,
-                                    webpanelPort = wpPort,
-                                    adguardPort = aghPort,
-                                    nginxPort = ngPort,
-                                    keendnsProxy = keendnsProxy,
-                                    deviceMac = deviceMac,
-                                    deviceStaticIp = deviceStaticIp,
-                                    installAdguard = optAdguard,
-                                    enableWarp = optWarp,
-                                    installNginx = optNginx
-                                )
-                                val res = withContext(Dispatchers.IO) {
-                                    runCatching { Gboxcore.runRouterSSH(host, port, sshUser, sshPass, script) }
+                                scope.launch {
+                                    busy = true
+                                    errorMsg = ""
+                                    logOut = "Запуск установки программ на $host..."
+                                    val script = GboxScripts.buildFullStackInstallScript(
+                                        routerIp = host,
+                                        webpanelPort = wpPort,
+                                        adguardPort = aghPort,
+                                        nginxPort = ngPort,
+                                        keendnsProxy = keendnsProxy,
+                                        deviceMac = deviceMac,
+                                        deviceStaticIp = deviceStaticIp,
+                                        installAdguard = optAdguard,
+                                        enableWarp = optWarp,
+                                        installNginx = optNginx
+                                    )
+                                    val res = withContext(Dispatchers.IO) {
+                                        runCatching { Gboxcore.runRouterSSH(host, port, sshUser, sshPass, script) }
+                                    }
+                                    res.onSuccess { out ->
+                                        logOut = out
+                                        statusMsg = if (out.contains("STACK_INSTALL_DONE")) "Все программы установлены!" else "Завершено (смотрите лог)"
+                                        probeRouter(false)
+                                    }.onFailure {
+                                        errorMsg = it.message ?: "Ошибка SSH при установке"
+                                    }
+                                    busy = false
                                 }
-                                res.onSuccess { out ->
-                                    logOut = out
-                                    statusMsg = if (out.contains("STACK_INSTALL_DONE")) "Все программы установлены!" else "Завершено (смотрите лог)"
-                                    probeRouter(false)
-                                }.onFailure {
-                                    errorMsg = it.message ?: "Ошибка SSH при установке"
-                                }
-                                busy = false
                             }
                         },
                         enabled = !busy,
@@ -864,19 +993,28 @@ fun GuideWizardScreen(
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         OutlinedButton(
                             onClick = {
-                                if (customSshLine.isBlank()) return@OutlinedButton
-                                scope.launch {
-                                    busy = true
-                                    errorMsg = ""
-                                    val port = sshPortStr.toIntOrNull() ?: 222
-                                    val res = withContext(Dispatchers.IO) {
-                                        runCatching { Gboxcore.runRouterSSH(host, port, sshUser, sshPass, customSshLine.trim()) }
+                                val cmd = customSshLine.trim()
+                                if (cmd.isBlank()) return@OutlinedButton
+                                pendingConfirm = PendingConfirm(
+                                    title = "Выполнить команду по SSH?",
+                                    message = "Команда будет запущена от имени '$sshUser' прямо на роутере $host. Проверьте строку перед подтверждением.",
+                                    detail = cmd,
+                                    isDanger = true,
+                                    confirmLabel = "Выполнить"
+                                ) {
+                                    scope.launch {
+                                        busy = true
+                                        errorMsg = ""
+                                        val port = sshPortStr.toIntOrNull() ?: 222
+                                        val res = withContext(Dispatchers.IO) {
+                                            runCatching { Gboxcore.runRouterSSH(host, port, sshUser, sshPass, cmd) }
+                                        }
+                                        res.onSuccess { out ->
+                                            logOut = out.ifBlank { "(команда выполнена, вывод пуст)" }
+                                            statusMsg = "Команда выполнена"
+                                        }.onFailure { errorMsg = it.message ?: "Ошибка" }
+                                        busy = false
                                     }
-                                    res.onSuccess { out ->
-                                        logOut = out.ifBlank { "(команда выполнена, вывод пуст)" }
-                                        statusMsg = "Команда выполнена"
-                                    }.onFailure { errorMsg = it.message ?: "Ошибка" }
-                                    busy = false
                                 }
                             },
                             enabled = !busy && customSshLine.isNotBlank(),
@@ -935,30 +1073,48 @@ fun GuideWizardScreen(
 
                     Button(
                         onClick = {
+                            if (!isValidIpv4(targetLanIp)) {
+                                errorMsg = "Некорректный IPv4-адрес: '$targetLanIp' (ожидается например 192.168.1.1)"
+                                return@Button
+                            }
                             val cleanNew = GboxScripts.sanitizeHost(targetLanIp)
-                            prefs.targetLanIp = cleanNew
-                            val port = sshPortStr.toIntOrNull() ?: 222
-                            scope.launch {
-                                busy = true
-                                errorMsg = ""
-                                val script = GboxScripts.buildSwitchLanIpScript(
-                                    oldIp = host,
-                                    newIp = cleanNew,
-                                    nginxPort = ngPort,
-                                    keendnsProxy = keendnsProxy,
-                                    deviceMac = deviceMac,
-                                    deviceStaticIp = deviceStaticIp
-                                )
-                                val res = withContext(Dispatchers.IO) {
-                                    runCatching { Gboxcore.runRouterSSH(host, port, sshUser, sshPass, script) }
+                            val prefix = cleanNew.substringBeforeLast('.')
+                            val sameIp = cleanNew == host
+                            pendingConfirm = PendingConfirm(
+                                title = "Перевести IP роутера на $cleanNew?",
+                                message = if (sameIp) {
+                                    "Роутер уже находится на $host. Будут повторно применены настройки DHCP-пула (${prefix}.33–254), lighttpd и KeenDNS."
+                                } else {
+                                    "⚠️ ВНИМАНИЕ: Адрес роутера сменится с $host на $cleanNew! Соединение Wi-Fi на телефоне кратковременно оборвётся, потребуется выключить и включить Wi-Fi."
+                                },
+                                detail = "Старый IP: $host -> Новый IP: $cleanNew\nDHCP пул: ${prefix}.33 .. ${prefix}.254\nKeenDNS ($keendnsProxy) -> $cleanNew:$ngPort",
+                                isDanger = true,
+                                confirmLabel = "Да, сменить IP"
+                            ) {
+                                prefs.targetLanIp = cleanNew
+                                val port = sshPortStr.toIntOrNull() ?: 222
+                                scope.launch {
+                                    busy = true
+                                    errorMsg = ""
+                                    val script = GboxScripts.buildSwitchLanIpScript(
+                                        oldIp = host,
+                                        newIp = cleanNew,
+                                        nginxPort = ngPort,
+                                        keendnsProxy = keendnsProxy,
+                                        deviceMac = deviceMac,
+                                        deviceStaticIp = deviceStaticIp
+                                    )
+                                    val res = withContext(Dispatchers.IO) {
+                                        runCatching { Gboxcore.runRouterSSH(host, port, sshUser, sshPass, script) }
+                                    }
+                                    res.onSuccess { out ->
+                                        logOut = out
+                                        host = cleanNew
+                                        prefs.routerHost = cleanNew
+                                        statusMsg = "IP переключён на $cleanNew! Переподключите Wi-Fi на телефоне и нажмите «Проверить вход»."
+                                    }.onFailure { errorMsg = it.message ?: "Ошибка смены IP" }
+                                    busy = false
                                 }
-                                res.onSuccess { out ->
-                                    logOut = out
-                                    host = cleanNew
-                                    prefs.routerHost = cleanNew
-                                    statusMsg = "IP переключён на $cleanNew! Переподключите Wi-Fi на телефоне и нажмите «Проверить вход»."
-                                }.onFailure { errorMsg = it.message ?: "Ошибка смены IP" }
-                                busy = false
                             }
                         },
                         enabled = !busy,
@@ -1066,6 +1222,64 @@ fun GuideWizardScreen(
                 }
             }
         }
+    }
+
+    pendingConfirm?.let { req ->
+        val accent = if (req.isDanger) DeckColors.Rose else DeckColors.Amber
+        AlertDialog(
+            onDismissRequest = { pendingConfirm = null },
+            containerColor = DeckColors.Card,
+            title = {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Icon(Icons.Outlined.WarningAmber, contentDescription = null, tint = accent)
+                    Text(req.title, color = DeckColors.Text, fontSize = 16.sp, fontWeight = FontWeight.Bold)
+                }
+            },
+            text = {
+                Column(
+                    modifier = Modifier.heightIn(max = 360.dp).verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Text(req.message, color = DeckColors.Text, fontSize = 13.sp)
+                    if (req.detail.isNotBlank()) {
+                        Surface(
+                            color = DeckColors.Bg,
+                            shape = RoundedCornerShape(8.dp),
+                            border = BorderStroke(1.dp, accent.copy(0.45f))
+                        ) {
+                            Text(
+                                text = req.detail,
+                                color = accent,
+                                fontFamily = FontFamily.Monospace,
+                                fontSize = 11.sp,
+                                modifier = Modifier.padding(10.dp).fillMaxWidth()
+                            )
+                        }
+                    }
+                }
+            },
+            dismissButton = {
+                OutlinedButton(
+                    onClick = { pendingConfirm = null },
+                    shape = RoundedCornerShape(8.dp)
+                ) {
+                    Text("Отмена", color = DeckColors.Text)
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        val action = req.onConfirm
+                        pendingConfirm = null
+                        action()
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = accent),
+                    shape = RoundedCornerShape(8.dp)
+                ) {
+                    Text(req.confirmLabel, color = DeckColors.Bg, fontWeight = FontWeight.Bold)
+                }
+            }
+        )
     }
 }
 

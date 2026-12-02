@@ -270,6 +270,7 @@ NGINX_CFG
             fi
 
             LD_LIBRARY_PATH= /bin/ndmc -c "ip http proxy ${'$'}PROXY_NAME upstream http ${'$'}NEW_IP $nginxPort" >/dev/null 2>&1 || true
+            LD_LIBRARY_PATH= /bin/ndmc -c "ip http proxy ${'$'}PROXY_NAME enable" >/dev/null 2>&1 || true
             if [ -n "${'$'}DEV_MAC" ] && [ -n "${'$'}DEV_IP" ]; then
               LD_LIBRARY_PATH= /bin/ndmc -c "known host POCO ${'$'}DEV_MAC" >/dev/null 2>&1 || true
               LD_LIBRARY_PATH= /bin/ndmc -c "ip dhcp host ${'$'}DEV_MAC ${'$'}DEV_IP" >/dev/null 2>&1 || true
